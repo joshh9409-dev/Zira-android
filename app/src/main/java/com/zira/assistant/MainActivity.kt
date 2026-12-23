@@ -1,92 +1,150 @@
 package com.zira.assistant
 
 import android.os.Bundle
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private val prefs by lazy { getSharedPreferences("zira_private", MODE_PRIVATE) }
+    private val messages = mutableStateListOf<Pair<String,String>>()
+    private var busy by mutableStateOf(false)
+    private var status by mutableStateOf("Ready")
+    private var voiceReady by mutableStateOf(false)
+    private var speech: TextToSpeech? = null
+    private val modelFile by lazy { File(filesDir, "zira-model.task") }
+    private var modelReady by mutableStateOf(false)
+    private var engine: LlmInference? = null
+    private val modelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) {
+            busy = true
+            status = "Importing local model"
+            Thread {
+                val temp = File(filesDir, "zira-model.tmp")
+                try {
+                    contentResolver.openInputStream(uri)?.use { source ->
+                        temp.outputStream().use { source.copyTo(it) }
+                    } ?: error("Cannot open model")
+                    require(temp.length() > 0)
+                    engine?.close()
+                    engine = null
+                    require(temp.renameTo(modelFile)) { "Cannot save model" }
+                    runOnUiThread { modelReady = true; busy = false; status = "Local model imported" }
+                } catch (e: Exception) {
+                    temp.delete()
+                    runOnUiThread { busy = false; status = e.message ?: "Import failed" }
+                }
+            }.start()
+        }
+    }
+    private val voice = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (result.resultCode == RESULT_OK && !words.isNullOrBlank()) send(words, true)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            ZiraMain()
-        }
+        modelReady = modelFile.exists()
+        try {
+            val history = JSONArray(prefs.getString("history","[]"))
+            for (i in 0 until history.length()) {
+                val item = history.getJSONObject(i)
+                messages.add(item.getString("role") to item.getString("content"))
+            }
+        } catch (_: Exception) {}
+        speech = TextToSpeech(this) { result -> voiceReady = result == TextToSpeech.SUCCESS }
+        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF55CFFF))) { Screen() } }
     }
-}
-
-@Composable
-private fun ZiraMain() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        androidx.compose.ui.graphics.Color(0xFF21002F),
-                        androidx.compose.ui.graphics.Color.Black
-                    )
-                )
-            )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "ZIRA",
-                color = androidx.compose.ui.graphics.Color(0xFFF0D7FF),
-                fontSize = 34.sp
-            )
-
-            Text(
-                text = "ONLINE",
-                color = androidx.compose.ui.graphics.Color(0xFFB967FF),
-                fontSize = 11.sp,
-                letterSpacing = 5.sp
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Image(
-                painter = painterResource(
-                    id = R.drawable.file_0000000096a881f4820a61c7eda09a66
-                ),
-                contentDescription = "Zira",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentScale = ContentScale.Fit
-            )
-
-            Text(
-                text = "Online, sir. What do you need, Josh?",
-                color = androidx.compose.ui.graphics.Color(0xFFF0D7FF),
-                fontSize = 16.sp
-            )
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                text = "READY • STANDING BY",
-                color = androidx.compose.ui.graphics.Color(0xFFB967FF),
-                fontSize = 10.sp,
-                letterSpacing = 2.sp
-            )
-
-            Spacer(Modifier.height(10.dp))
-        }
+    private fun persist() {
+        val array = JSONArray()
+        messages.takeLast(60).forEach { (role,content) -> array.put(JSONObject().put("role",role).put("content",content)) }
+        prefs.edit().putString("history",array.toString()).apply()
     }
+    private fun send(text: String, spoken: Boolean = false) {
+        if (busy || text.isBlank()) return
+        if (!modelReady) { status = "Import a compatible local model in Settings"; return }
+        messages.add("user" to text)
+        persist()
+        val history = messages.takeLast(30).toList()
+        busy = true
+        status = "Thinking"
+        Thread {
+            try {
+                val local = engine ?: LlmInference.createFromOptions(this,
+                    LlmInference.LlmInferenceOptions.builder()
+                        .setModelPath(modelFile.absolutePath)
+                        .setMaxTokens(2048)
+                        .build()).also { engine = it }
+                val prompt = "You are Zira, Josh's witty, confident personal assistant. Be natural and truthful. Do not claim external actions. Recent conversation:\\n" +
+                    history.takeLast(8).joinToString("\\n") { (role, value) -> role + ": " + value.takeLast(600) } + "\\nZira:"
+                val answer = local.generateResponse(prompt)
+                runOnUiThread {
+                    messages.add("assistant" to answer)
+                    persist()
+                    busy = false
+                    status = "Ready • Local"
+                    if (spoken && voiceReady && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+                        speech?.speak(answer,TextToSpeech.QUEUE_FLUSH,null,"zira_reply")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { busy = false; status = e.message ?: "Local inference failed" }
+            }
+        }.start()
+    }
+    @Composable
+    private fun Screen() {
+        var draft by remember { mutableStateOf("") }
+        var settings by remember { mutableStateOf(false) }
+        
+        Column(Modifier.fillMaxSize().background(Color(0xFF071323)).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("ZIRA",color = Color(0xFF55CFFF),fontSize = 30.sp)
+            Text(status,color = Color(0xFFBCEAFF))
+            Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp),contentScale = ContentScale.Fit)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
+            }
+            OutlinedTextField(draft,{ draft = it },Modifier.fillMaxWidth(),label = { Text("Talk to Zira") })
+            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("application/octet-stream","*/*")) }) { Text("Model") }
+                TextButton(enabled = !busy,onClick = {
+                    if (!getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+                        try { voice.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)) }
+                        catch (_: Exception) { status = "Speech recognition unavailable" }
+                    }
+                }) { Text("Voice") }
+                TextButton(onClick = { settings = true }) { Text("Settings") }
+                Button(enabled = !busy && draft.isNotBlank(),onClick = { val text = draft; if (modelReady) draft = ""; send(text) }) { Text("Send") }
+            }
+        }
+        if (settings) AlertDialog(onDismissRequest = { settings = false },title = { Text("Local AI settings") },text = {
+            Column {
+                Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
+                Text(if (modelReady) "Model imported" else "No model installed")
+                TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
+                TextButton(enabled = !busy,onClick = { messages.clear(); persist(); status = "History cleared" }) { Text("Clear conversation") }
+            }
+        },confirmButton = { TextButton(onClick = { settings = false }) { Text("Close") } })
+    }
+    override fun onDestroy() { speech?.stop(); speech?.shutdown(); super.onDestroy() }
 }
