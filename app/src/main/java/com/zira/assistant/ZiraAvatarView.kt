@@ -78,9 +78,13 @@ class ZiraAvatarView(context: Context, private val onError: (String) -> Unit) :
     override fun doFrame(frameTimeNanos: Long) {
         val model = viewer ?: return
         if (!running || !isAttachedToWindow) return
+        if (!InteractionGuard.unlocked(context)) {
+            if (running) choreographer.postFrameCallback(this)
+            return
+        }
         try {
             // 30 fps to reduce thermal and battery load on a foldable.
-            if (lastNanos == 0L || frameTimeNanos - lastNanos >= 30_000_000L) {
+            if (lastNanos == 0L || frameTimeNanos - lastNanos >= (if (InteractionGuard.conserve(context)) 100_000_000L else 33_000_000L)) {
                 if (startNanos == 0L) startNanos = frameTimeNanos
                 lastNanos = frameTimeNanos
                 model.animator?.let { animator ->

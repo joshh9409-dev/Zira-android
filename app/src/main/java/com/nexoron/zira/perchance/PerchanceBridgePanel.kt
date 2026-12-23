@@ -52,12 +52,6 @@ fun PerchanceBridgePanel(
                 onClick = { runCatching { PerchanceBridge.openGenerator(context) }.onFailure { android.widget.Toast.makeText(context, "No browser available.", android.widget.Toast.LENGTH_SHORT).show() } }
             ) { Text("Open Perchance") }
         }
-        OutlinedButton(
-            enabled = prompt.isNotBlank(),
-            onClick = { PerchanceBridge.sharePrompt(context, prompt) },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Share prompt") }
-
         Button(
             onClick = { imagePicker.launch(arrayOf("image/*")) },
             modifier = Modifier.fillMaxWidth()

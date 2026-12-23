@@ -42,7 +42,7 @@ class ZiraBrain(private val context: Context) {
     companion object {
         const val MODEL_PAGE = "https://huggingface.co/litert-community/Gemma3-1B-IT/blob/main/gemma3-1b-it-int4.task"
         private const val EXPECTED_SHA256 = "e3d981c01aeaaac69a84ffa0d4be13281b3176731063f1bea1c9fe6887bd9dee"
-        private const val PERSONA = "You are Zira, Josh's warm, witty NEXORON assistant. Be concise, helpful and honest. Do not claim actions or knowledge you cannot verify."
+        private const val PERSONA = ZiraPolicy.PERSONA
     }
 
     private fun <T> runWork(task: () -> T, complete: (Result<T>) -> Unit) {
@@ -107,6 +107,7 @@ class ZiraBrain(private val context: Context) {
     }
 
     private fun localReply(message: String, history: String, notes: String): BrainReply {
+        check(InteractionGuard.unlocked(app)) { "Phone locked; chat cancelled." }
         check(modelInstalled) { "Install the local model in AI settings first." }
         require(message.length <= 1200) { "Message is too long for local AI. Shorten it or use cloud." }
         val engine = local ?: LlmInference.createFromOptions(app,
@@ -125,6 +126,7 @@ class ZiraBrain(private val context: Context) {
 
     private fun cloudReply(message: String, history: String, settings: CloudSettings, strong: Boolean): BrainReply {
         require(message.length <= 2000) { "Message is too long for the cloud chat limit." }
+        check(InteractionGuard.unlocked(app)) { "Phone locked; chat cancelled." }
         val url = validateBaseUrl(settings.baseUrl)
         require(settings.token.length >= 32) { "Configure your private cloud token first." }
         val conn = URI.create("$url/v1/mobile/chat").toURL().openConnection() as HttpsURLConnection
@@ -137,7 +139,8 @@ class ZiraBrain(private val context: Context) {
             conn.setRequestProperty("Authorization", "Bearer ${settings.token}")
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val body = JSONObject().put("message", message)
-                .put("context", history.takeLast(2500)).put("tier", if (strong) "sol" else "luna")
+                .put("context", "").put("tier", if (strong) "sol" else "luna")
+            check(InteractionGuard.unlocked(app)) { "Phone locked; chat cancelled." }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             if (code == 429) error("Cloud spending limit reached. Use local mode.")
@@ -164,6 +167,7 @@ class ZiraBrain(private val context: Context) {
              complete: (Result<BrainReply>) -> Unit) {
         runWork({
             val text = message.trim()
+            require(ZiraPolicy.parse(text) == ZiraCommand.Chat) { "This is not an AI chat request." }
             val configured = cloud != null
             val complex = text.length > 450 || Regex("\\b(code|debug|algorithm|analyse|analyze|architecture|calculate|research)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
             when (mode) {
@@ -198,7 +202,7 @@ class ZiraBrain(private val context: Context) {
 
 fun validateBaseUrl(raw: String): String {
     val uri = URI(raw.trim().trimEnd('/'))
-    require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() &&
+    require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && !ZiraPolicy.privateContent(uri.host) &&
         uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
         "Enter a valid HTTPS address for your private Zira server."
     }

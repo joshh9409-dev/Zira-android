@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - feature/3d-zira-avatar
+      - feature/zira-v05-privacy
   pull_request:
     branches:
       - main
@@ -38,7 +39,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle testDebugUnitTest assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

@@ -18,8 +18,8 @@ android {
         applicationId = "com.zira.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
     }
 
     compileOptions {
@@ -49,6 +49,8 @@ dependencies {
     implementation("com.google.android.filament:gltfio-android:1.57.1")
 
     implementation("com.google.mediapipe:tasks-genai:0.10.25")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -16,10 +17,11 @@ from pydantic import BaseModel, Field
 # Configure a separate OpenAI project and check rates before deployment.
 MODELS = {"luna": ("gpt-6-luna", 100, 500), "sol": ("gpt-6.2-sol", 2000, 10000)}
 MAX_OUTPUT = 512
+PRIVATE = re.compile(r"\b(notifications?|calendar|e[ -]?mails?|messenger|snapchat|telegram|whats[ -]?app|tiktok|instagram|facebook|social[ -]?media|twitter|discord|linkedin)\b", re.I)
 SYSTEM = (
-    "You are Zira, Josh's friendly, witty NEXORON project assistant. "
+    "You are Zira, a friendly, witty NEXORON project assistant. Address the user as sir. "
     "Be concise, distinguish uncertain estimates from facts, and do not claim to perform "
-    "actions or internet research without a connected tool. Never request credentials."
+    "actions or internet research without a connected tool. Never request credentials. No private communications, account access, notifications, calendar, transactions or execution of device actions. Do not discuss excluded services. Upgrades require separate review and explicit approval."
 )
 
 
@@ -106,7 +108,9 @@ async def chat(body: ChatRequest, authorization: str | None = Header(default=Non
     message = body.message.strip()
     if not message:
         raise HTTPException(422, "Empty message")
-    prompt = f"Recent chat context (context only):\n{body.context}\n\nJosh: {message}"
+    if PRIVATE.search(message) or PRIVATE.search(body.context):
+        return {"reply": "That is outside my permitted scope, sir.", "tier": body.tier}
+    prompt = f"User: {message}"
     reserve_cost(prompt, body.tier)
     try:
         reply = await call_openai(MODELS[body.tier][0], prompt)
@@ -115,4 +119,6 @@ async def chat(body: ChatRequest, authorization: str | None = Header(default=Non
         raise HTTPException(502, "Cloud AI temporarily unavailable") from exc
     if not reply:
         raise HTTPException(502, "Cloud AI returned no text")
+    if PRIVATE.search(reply):
+        reply = "That is outside my permitted scope, sir."
     return {"reply": reply, "tier": body.tier}

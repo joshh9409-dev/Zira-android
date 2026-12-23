@@ -1,6 +1,7 @@
 package com.nexoron.zira.voice
 
 import android.content.Context
+import com.zira.assistant.InteractionGuard
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -33,7 +34,8 @@ class ZiraEmotionalVoice(
         Emotion.FOCUSED to Profile(0.97f, 0.96f)
     )
 
-    private val tts = TextToSpeech(context.applicationContext, this)
+    private val app = context.applicationContext
+    private val tts = TextToSpeech(app, this)
     @Volatile private var ready = false
     private var currentEmotion = Emotion.NEUTRAL
     private var intensity = 0.65f
@@ -48,11 +50,19 @@ class ZiraEmotionalVoice(
             onError("UK English voice unavailable. Install or select a supported Android TTS voice.")
             return
         }
+        val localVoice = tts.voices?.filter { !it.isNetworkConnectionRequired && it.locale.language == "en" }
+            ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "GB" }.thenByDescending { it.quality })
+            ?.firstOrNull()
+        if (localVoice == null || tts.setVoice(localVoice) != TextToSpeech.SUCCESS) {
+            onError("No offline English voice installed")
+            return
+        }
         tts.setSpeechRate(1.0f)
         tts.setPitch(1.0f)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { onState("speaking") }
             override fun onDone(utteranceId: String?) { onState("idle") }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { onState("idle") }
             @Deprecated("Deprecated by Android")
             override fun onError(utteranceId: String?) { onState("idle"); onError("Speech playback failed") }
             override fun onError(utteranceId: String?, errorCode: Int) { onState("idle"); onError("Speech playback failed: $errorCode") }
@@ -69,7 +79,7 @@ class ZiraEmotionalVoice(
 
     fun speak(text: String, emotion: Emotion = currentEmotion, intensity: Float = this.intensity) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || !InteractionGuard.unlocked(app)) { stop(); return }
         if (!ready) { onError("Voice is not ready yet"); return }
         setEmotion(emotion, intensity)
         val profile = profiles[emotion] ?: profiles.getValue(Emotion.NEUTRAL)
@@ -80,6 +90,7 @@ class ZiraEmotionalVoice(
         tts.setPitch(pitch)
         tts.setSpeechRate(rate)
         val id = "zira-${UUID.randomUUID()}"
+        if (!InteractionGuard.unlocked(app)) { stop(); return }
         val result = tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id)
         if (result == TextToSpeech.ERROR) onError("Android TTS rejected the speech request")
     }
