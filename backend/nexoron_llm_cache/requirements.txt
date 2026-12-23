@@ -1,0 +1,1 @@
+# Core package uses Python standard library only. Install providers separately.
