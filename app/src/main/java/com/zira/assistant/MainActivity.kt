@@ -565,7 +565,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                         Spacer(Modifier.height(8.dp))
                         Text(prompt, fontSize = 12.sp)
                         PerchanceBridgePanel(prompt, onImageSelected = { uri ->
-                            if (!InteractionGuard.unlocked(this)) return@PerchanceBridgePanel
+                            if (!InteractionGuard.unlocked(this@MainActivity)) return@PerchanceBridgePanel
                             try {
                                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 gallery = (gallery + uri.toString()).distinct().takeLast(24)
@@ -651,7 +651,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                                             if(canInteract()){
                                                 proposals=proposals.filterIndexed{i,_->i!=index}
                                                 prefs.edit().putString("proposals",JSONArray(proposals).toString()).commit()
-                                                PublicResearchWorker.remove(this,proposal.optString("id"))
+                                                PublicResearchWorker.remove(this@MainActivity,proposal.optString("id"))
                                             }
                                         }){Text("Remove from queue")}
                                     }
