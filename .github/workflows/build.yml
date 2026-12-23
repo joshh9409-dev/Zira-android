@@ -7,6 +7,7 @@ on:
       - main
       - feature/3d-zira-avatar
       - feature/zira-v05-privacy
+      - feature/zira-v06-poses
   pull_request:
     branches:
       - main

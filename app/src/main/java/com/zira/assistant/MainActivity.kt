@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
     private var status by mutableStateOf("READY • LOCAL MODE")
     private var response by mutableStateOf("I'm here, sir. Type a message or enable local wake detection.")
     private var resumed = false
+    private var poseChoice by mutableStateOf(ZiraPose.AUTO)
     private var generation = 0L
     private var reviewEpoch by mutableIntStateOf(0)
     private var pending by mutableStateOf<ZiraCommand.Action?>(null)
@@ -183,6 +184,15 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
     private fun handleCommand(input: String) {
         val text = input.trim()
         if (!canInteract() || text.isEmpty()) return
+        // Exact visual-only commands, never routed to AI, and never executed while locked.
+        val selectedPose=ZiraPose.parse(text)
+        if(selectedPose!=null && !busy && pending==null && pendingNote==null) {
+            poseChoice=selectedPose
+            currentUser=text
+            lastSource="DEVICE"
+            answer(if(selectedPose==ZiraPose.AUTO) "Automatic poses restored, sir." else "Of course, sir.",spoken=false)
+            return
+        }
         val command = ZiraPolicy.parse(text)
         if (command == ZiraCommand.StopVoice) {
             WakeSession.end()
@@ -278,6 +288,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
 
     @Composable
     private fun App() {
+        var showPoses by remember { mutableStateOf(false) }
         var editIndex by remember { mutableStateOf<Int?>(null) }
         var editValue by remember { mutableStateOf("") }
         var deleteIndex by remember { mutableStateOf<Int?>(null) }
@@ -368,9 +379,23 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             }
         }
         LaunchedEffect(reviewEpoch) {
-            pendingProposalApproval=null; editIndex=null; deleteIndex=null
+            showPoses=false; pendingProposalApproval=null; editIndex=null; deleteIndex=null
             confirmClear=false;confirmDeleteModel=false;confirmRevokeFolder=false
             imagePreview=null;previewUri=null
+        }
+        if(showPoses) {
+            AlertDialog(onDismissRequest={showPoses=false},title={Text("Zira poses")},
+                text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
+                    Text("Choose a position, or let Zira respond to conversation automatically.",fontSize=13.sp)
+                    ZiraPose.entries.forEach { pose ->
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            RadioButton(selected=poseChoice==pose,onClick={
+                                if(canInteract()){poseChoice=pose;showPoses=false}
+                            })
+                            Text(pose.label)
+                        }
+                    }
+                }},confirmButton={TextButton(onClick={showPoses=false}){Text("Done")}})
         }
         fun execute(action:ZiraCommand.Action) {
             if(!canInteract()) { pending=null; return }
@@ -663,7 +688,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     "controls" -> {
                         Text("Phone controls",fontSize=25.sp,color=Blue)
                         Text("Every external action must be reviewed while unlocked, sir. The system remains in control of calls, SMS and settings.")
-                        val commands=listOf("call 07123456789","text 07123456789: Hello","alarm 07:30","timer 5 minutes","torch on","torch off","brightness 60","wifi settings","bluetooth settings","sound settings","open music","open downloads","look at image","open camera","search web for …","compare prices for …","find public profile …","find app …","uninstall …","remember …","propose upgrade …")
+                        val commands=listOf("call 07123456789","text 07123456789: Hello","alarm 07:30","timer 5 minutes","torch on","torch off","brightness 60","wifi settings","bluetooth settings","sound settings","open music","open downloads","look at image","open camera","search web for …","compare prices for …","find public profile …","find app …","uninstall …","remember …","propose upgrade …","sit down","kneel","crouch","hands on hips","stand up","pose auto")
                         commands.forEach{Text(it,color=Blue)}
                         OutlinedButton(onClick={
                             if(canInteract())runCatching{contactPicker.launch(Intent(Intent.ACTION_PICK,ContactsContract.CommonDataKinds.Phone.CONTENT_URI))}
@@ -722,6 +747,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     if (avatarError == null) {
                         AndroidView(
                             factory = { ctx -> ZiraAvatarView(ctx) { message -> avatarError = message } },
+                            update = { avatar -> avatar.setPose(ZiraPose.resolve(poseChoice,status,busy,WakeSession.active)) },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -763,6 +789,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     TextButton(onClick={openPage="projects"}){Text("Projects")}
                     TextButton(onClick={openPage="privacy"}){Text("Privacy")}
+                    TextButton(onClick={if(canInteract())showPoses=true}){Text("Poses")}
                     if(WakeSession.active) TextButton(onClick={WakeSession.end();answer("Text mode, sir.",spoken=false)}){Text("Go silent")}
                 }
             }
