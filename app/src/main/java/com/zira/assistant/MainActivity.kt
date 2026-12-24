@@ -8,6 +8,8 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -130,16 +132,21 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         var draft by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
+        var pendingSearch by remember { mutableStateOf<String?>(null) }
+        val pulse = rememberInfiniteTransition(label = "hologram")
+        val scale by pulse.animateFloat(initialValue = 0.98f, targetValue = 1.02f,
+            animationSpec = infiniteRepeatable(tween(if (busy) 600 else 2200), RepeatMode.Reverse), label = "pulse")
         
         Column(Modifier.fillMaxSize().background(Color(0xFF071323)).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("ZIRA",color = Color(0xFF55CFFF),fontSize = 30.sp)
             Text(status,color = Color(0xFFBCEAFF))
             Text("Battery: $battery% • Private local chat",color = Color(0xFFBCEAFF),fontSize = 12.sp)
-            Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp),contentScale = ContentScale.Fit)
+            Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp).scale(scale),contentScale = ContentScale.Fit)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
             }
             OutlinedTextField(draft,{ draft = it },Modifier.fillMaxWidth(),label = { Text("Talk to Zira") })
+            TextButton(enabled = draft.isNotBlank() && !busy, onClick = { pendingSearch = draft }) { Text("Research in browser") }
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("application/octet-stream","*/*")) }) { Text("Model") }
                 TextButton(enabled = !busy,onClick = {
@@ -152,6 +159,18 @@ class MainActivity : ComponentActivity() {
                 Button(enabled = !busy && draft.isNotBlank(),onClick = { val text = draft; if (modelReady) draft = ""; send(text) }) { Text("Send") }
             }
         }
+        if (pendingSearch != null) AlertDialog(
+            onDismissRequest = { pendingSearch = null },
+            title = { Text("Approve external research") },
+            text = { Text("Open your browser and share this search query? " + pendingSearch) },
+            confirmButton = { TextButton(onClick = {
+                val query = pendingSearch.orEmpty()
+                pendingSearch = null
+                try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(query)))) }
+                catch (_: Exception) { status = "Browser unavailable" }
+            }) { Text("Approve") } },
+            dismissButton = { TextButton(onClick = { pendingSearch = null }) { Text("Cancel") } }
+        )
         if (settings) AlertDialog(onDismissRequest = { settings = false },title = { Text("Local AI settings") },text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
