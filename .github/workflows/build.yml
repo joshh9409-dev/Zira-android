@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - zira-local-ai
+      - zira-1-development
 
 jobs:
   build:
@@ -40,5 +41,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Zira-local-debug
+          name: Zira-development-debug
           path: app/build/outputs/apk/debug/app-debug.apk
