@@ -44,6 +44,22 @@ class MainActivity : ComponentActivity() {
     private var projects by mutableStateOf("")
     private var personality by mutableStateOf("Confident, witty, friendly and concise")
     private var battery by mutableStateOf(0)
+    private val batteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val level = intent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val max = intent?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            if (level >= 0 && max > 0) battery = level * 100 / max
+        }
+    }
+    override fun onStart() {
+        super.onStart()
+        registerReceiver(batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+    override fun onStop() {
+        unregisterReceiver(batteryReceiver)
+        speech?.stop()
+        super.onStop()
+    }
     private val modelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
             busy = true
@@ -119,7 +135,7 @@ class MainActivity : ComponentActivity() {
                     persist()
                     busy = false
                     status = "Ready • Local"
-                    if (spoken && voiceReady && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+                    if (spoken && voiceReady && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
                         speech?.speak(answer,TextToSpeech.QUEUE_FLUSH,null,"zira_reply")
                     }
                 }
@@ -141,6 +157,7 @@ class MainActivity : ComponentActivity() {
             Text("ZIRA",color = Color(0xFF55CFFF),fontSize = 30.sp)
             Text(status,color = Color(0xFFBCEAFF))
             Text("Battery: $battery% • Private local chat",color = Color(0xFFBCEAFF),fontSize = 12.sp)
+            if (battery in 0..15) Text("Low battery • Consider charging", color = Color(0xFFFFCC80), fontSize = 12.sp)
             Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp).scale(scale),contentScale = ContentScale.Fit)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
@@ -180,6 +197,7 @@ class MainActivity : ComponentActivity() {
                 Text(if (modelReady) "Model imported" else "No model installed")
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
                 TextButton(enabled = !busy,onClick = { messages.clear(); persist(); status = "History cleared" }) { Text("Clear conversation") }
+                TextButton(enabled = !busy,onClick = { learned = ""; projects = ""; prefs.edit().remove("learned").remove("projects").apply(); status = "Saved memory and projects cleared" }) { Text("Clear saved memory and projects") }
             }
         },confirmButton = { TextButton(onClick = { settings = false }) { Text("Close") } })
     }
