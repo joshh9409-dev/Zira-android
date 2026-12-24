@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +38,10 @@ class MainActivity : ComponentActivity() {
     private val modelFile by lazy { File(filesDir, "zira-model.task") }
     private var modelReady by mutableStateOf(false)
     private var engine: LlmInference? = null
+    private var learned by mutableStateOf("")
+    private var projects by mutableStateOf("")
+    private var personality by mutableStateOf("Confident, witty, friendly and concise")
+    private var battery by mutableStateOf(0)
     private val modelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
             busy = true
@@ -60,11 +66,18 @@ class MainActivity : ComponentActivity() {
     }
     private val voice = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (result.resultCode == RESULT_OK && !words.isNullOrBlank()) send(words, true)
+        if (result.resultCode == RESULT_OK && !words.isNullOrBlank() && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+            if (words.startsWith("Zira ", ignoreCase = true)) send(words.drop(5).trim(), true)
+            else status = "Say Zira before your request"
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         modelReady = modelFile.exists()
+        learned = prefs.getString("learned", "") ?: ""
+        projects = prefs.getString("projects", "") ?: ""
+        personality = prefs.getString("personality", personality) ?: personality
+        battery = getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
         try {
             val history = JSONArray(prefs.getString("history","[]"))
             for (i in 0 until history.length()) {
@@ -86,6 +99,7 @@ class MainActivity : ComponentActivity() {
         messages.add("user" to text)
         persist()
         val history = messages.takeLast(30).toList()
+        val context = "Personality: $personality; Approved memory: $learned; Projects: $projects; Battery: $battery percent"
         busy = true
         status = "Thinking"
         Thread {
@@ -95,8 +109,8 @@ class MainActivity : ComponentActivity() {
                         .setModelPath(modelFile.absolutePath)
                         .setMaxTokens(2048)
                         .build()).also { engine = it }
-                val prompt = "You are Zira, Josh's witty, confident personal assistant. Be natural and truthful. Do not claim external actions. Recent conversation:\\n" +
-                    history.takeLast(8).joinToString("\\n") { (role, value) -> role + ": " + value.takeLast(600) } + "\\nZira:"
+                val prompt = "You are Zira, Josh's witty, confident personal assistant. Be natural and truthful. Do not claim external actions. Never claim to perform external actions. " + context + " Recent conversation:\n" +
+                    history.takeLast(8).joinToString("\n") { (role, value) -> role + ": " + value.takeLast(600) } + "\nZira:"
                 val answer = local.generateResponse(prompt)
                 runOnUiThread {
                     messages.add("assistant" to answer)
@@ -120,6 +134,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().background(Color(0xFF071323)).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("ZIRA",color = Color(0xFF55CFFF),fontSize = 30.sp)
             Text(status,color = Color(0xFFBCEAFF))
+            Text("Battery: $battery% • Private local chat",color = Color(0xFFBCEAFF),fontSize = 12.sp)
             Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp),contentScale = ContentScale.Fit)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
@@ -138,7 +153,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (settings) AlertDialog(onDismissRequest = { settings = false },title = { Text("Local AI settings") },text = {
-            Column {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
+                OutlinedTextField(projects, { projects = it; prefs.edit().putString("projects", it).apply() }, label = { Text("Projects and tasks") })
+                OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
                 Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
                 Text(if (modelReady) "Model imported" else "No model installed")
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
