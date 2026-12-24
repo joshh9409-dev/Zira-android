@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
     private var modelReady by mutableStateOf(false)
     private var engine: LlmInference? = null
     private var learned by mutableStateOf("")
+    private var proactive by mutableStateOf(false)
+    private var lastReview by mutableStateOf(0L)
     private var projects by mutableStateOf("")
     private var personality by mutableStateOf("Confident, witty, friendly and concise")
     private var battery by mutableStateOf(0)
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
         registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
         modelReady = modelFile.exists()
         learned = prefs.getString("learned", "") ?: ""
+        proactive = prefs.getBoolean("proactive", false)
+        lastReview = prefs.getLong("lastReview", 0L)
         projects = prefs.getString("projects", "") ?: ""
         personality = prefs.getString("personality", personality) ?: personality
         battery = getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -198,6 +202,17 @@ class MainActivity : ComponentActivity() {
         var draft by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var pendingSearch by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(proactive, modelReady, busy, projects) {
+            val now = System.currentTimeMillis()
+            if (proactive && modelReady && !busy && projects.isNotBlank() &&
+                now - lastReview >= 86400000L &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+                lastReview = now
+                prefs.edit().putLong("lastReview", now).apply()
+                send("Review my saved projects and suggest three practical next steps. Identify assumptions and do not claim to have researched externally.")
+            }
+        }
         var pendingShare by remember { mutableStateOf<String?>(null) }
         var reminder by remember { mutableStateOf(false) }
         var reminderMinutes by remember { mutableStateOf("10") }
@@ -279,6 +294,14 @@ class MainActivity : ComponentActivity() {
         )
         if (settings) AlertDialog(onDismissRequest = { settings = false },title = { Text("Local AI settings") },text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = proactive, onCheckedChange = { proactive = it; prefs.edit().putBoolean("proactive", it).apply() })
+                    Text("Daily project review while app is open")
+                }
+                TextButton(enabled = !busy && modelReady, onClick = {
+                    settings = false
+                    send("Review my saved projects and suggest improvements, risks and next steps. Do not take external actions.")
+                }) { Text("Review projects now") }
                 OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
                 OutlinedTextField(projects, { projects = it; prefs.edit().putString("projects", it).apply() }, label = { Text("Projects and tasks") })
                 OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
