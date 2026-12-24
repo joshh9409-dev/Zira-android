@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
         var draft by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var pendingSearch by remember { mutableStateOf<String?>(null) }
+        var pendingShare by remember { mutableStateOf<String?>(null) }
         val pulse = rememberInfiniteTransition(label = "hologram")
         val scale by pulse.animateFloat(initialValue = 0.98f, targetValue = 1.02f,
             animationSpec = infiniteRepeatable(tween(if (busy) 600 else 2200), RepeatMode.Reverse), label = "pulse")
@@ -163,7 +164,10 @@ class MainActivity : ComponentActivity() {
                 items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
             }
             OutlinedTextField(draft,{ draft = it },Modifier.fillMaxWidth(),label = { Text("Talk to Zira") })
-            TextButton(enabled = draft.isNotBlank() && !busy, onClick = { pendingSearch = draft }) { Text("Research in browser") }
+            Row {
+                TextButton(enabled = draft.isNotBlank() && !busy, onClick = { pendingSearch = draft }) { Text("Research") }
+                TextButton(enabled = messages.any { it.first == "assistant" }, onClick = { pendingShare = messages.lastOrNull { it.first == "assistant" }?.second }) { Text("Export reply") }
+            }
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("application/octet-stream","*/*")) }) { Text("Model") }
                 TextButton(enabled = !busy,onClick = {
@@ -176,6 +180,18 @@ class MainActivity : ComponentActivity() {
                 Button(enabled = !busy && draft.isNotBlank(),onClick = { val text = draft; if (modelReady) draft = ""; send(text) }) { Text("Send") }
             }
         }
+        if (pendingShare != null) AlertDialog(
+            onDismissRequest = { pendingShare = null },
+            title = { Text("Approve export") },
+            text = { Text("Share the latest Zira reply with an app you select?") },
+            confirmButton = { TextButton(onClick = {
+                val body = pendingShare.orEmpty()
+                pendingShare = null
+                try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body), "Export Zira reply")) }
+                catch (_: Exception) { status = "Sharing unavailable" }
+            }) { Text("Approve") } },
+            dismissButton = { TextButton(onClick = { pendingShare = null }) { Text("Cancel") } }
+        )
         if (pendingSearch != null) AlertDialog(
             onDismissRequest = { pendingSearch = null },
             title = { Text("Approve external research") },
