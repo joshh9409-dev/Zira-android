@@ -91,6 +91,19 @@ class MainActivity : ComponentActivity() {
         catch (_: Exception) { status = "Unable to show overlay" }
     }
     private var photo by mutableStateOf<android.graphics.Bitmap?>(null)
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                val source = android.graphics.ImageDecoder.createSource(contentResolver, uri)
+                photo = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val factor = maxOf(1, (maxOf(info.size.width, info.size.height) + 1023) / 1024)
+                    decoder.setTargetSampleSize(factor)
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                status = "Image imported for preview"
+            } catch (_: Exception) { status = "Unable to import image" }
+        }
+    }
     private val cameraPreview = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         photo = bitmap
         status = if (bitmap != null) "Camera preview ready; AI vision not installed" else "Camera cancelled"
@@ -336,6 +349,12 @@ class MainActivity : ComponentActivity() {
                         try { startActivity(launch) } catch (_: Exception) { status = "Image engine unavailable" }
                     } else status = "Install Local Dream and a compatible image model first"
                 }) { Text("Open offline image generator") }
+                TextButton(onClick = { settings = false; imagePicker.launch("image/*") }) { Text("Import generated image") }
+                TextButton(enabled = messages.any { it.first == "assistant" }, onClick = {
+                    val reply = messages.lastOrNull { it.first == "assistant" }?.second.orEmpty()
+                    getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Zira prompt", reply))
+                    status = "Reply copied for image generator"
+                }) { Text("Copy latest prompt") }
                 Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
                 Text(if (modelReady) "Model imported" else "No model installed")
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
