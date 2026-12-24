@@ -202,6 +202,8 @@ class MainActivity : ComponentActivity() {
         var draft by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var pendingSearch by remember { mutableStateOf<String?>(null) }
+        var feedbackOpen by remember { mutableStateOf(false) }
+        var feedback by remember { mutableStateOf("") }
         LaunchedEffect(proactive, modelReady, busy, projects) {
             val now = System.currentTimeMillis()
             if (proactive && modelReady && !busy && projects.isNotBlank() &&
@@ -256,6 +258,19 @@ class MainActivity : ComponentActivity() {
                 Button(enabled = !busy && draft.isNotBlank(),onClick = { val text = draft; if (modelReady) draft = ""; send(text) }) { Text("Send") }
             }
         }
+        if (feedbackOpen) AlertDialog(
+            onDismissRequest = { feedbackOpen = false },
+            title = { Text("Teach Zira") },
+            text = { OutlinedTextField(feedback, { feedback = it }, label = { Text("Preference, correction or lesson") }) },
+            confirmButton = { TextButton(enabled = feedback.isNotBlank(), onClick = {
+                learned = (learned + "\n" + feedback.trim()).trim()
+                prefs.edit().putString("learned", learned).apply()
+                feedback = ""
+                feedbackOpen = false
+                status = "Approved lesson saved"
+            }) { Text("Save lesson") } },
+            dismissButton = { TextButton(onClick = { feedbackOpen = false }) { Text("Cancel") } }
+        )
         if (reminder) AlertDialog(
             onDismissRequest = { reminder = false },
             title = { Text("Set timer using Clock") },
@@ -302,6 +317,7 @@ class MainActivity : ComponentActivity() {
                     settings = false
                     send("Review my saved projects and suggest improvements, risks and next steps. Do not take external actions.")
                 }) { Text("Review projects now") }
+                TextButton(onClick = { settings = false; feedbackOpen = true }) { Text("Teach Zira a lesson") }
                 OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
                 OutlinedTextField(projects, { projects = it; prefs.edit().putString("projects", it).apply() }, label = { Text("Projects and tasks") })
                 OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
