@@ -45,6 +45,48 @@ class MainActivity : ComponentActivity() {
     private var projects by mutableStateOf("")
     private var personality by mutableStateOf("Confident, witty, friendly and concise")
     private var battery by mutableStateOf(0)
+    private var overlay: android.view.View? = null
+    private val wm by lazy { getSystemService(android.view.WindowManager::class.java) }
+    private val screenOff = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) { hideOverlay() }
+    }
+    private fun hideOverlay() {
+        overlay?.let { runCatching { wm.removeView(it) } }
+        overlay = null
+    }
+    private fun showOverlay() {
+        if (getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) return
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + packageName))) }
+            catch (_: Exception) { status = "Overlay permission unavailable" }
+            return
+        }
+        if (overlay != null) { hideOverlay(); return }
+        val view = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setBackgroundColor(0xEE071323.toInt())
+            addView(android.widget.ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.file_0000000096a881f4820a61c7eda09a66)
+                contentDescription = "Open Zira"
+                setOnClickListener {
+                    hideOverlay()
+                    startActivity(Intent(this@MainActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                }
+            }, android.widget.LinearLayout.LayoutParams(140, 140))
+            addView(android.widget.Button(this@MainActivity).apply {
+                text = "×"
+                setOnClickListener { hideOverlay() }
+            })
+        }
+        val params = android.view.WindowManager.LayoutParams(-2, -2,
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            android.graphics.PixelFormat.TRANSLUCENT).apply {
+            gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
+        }
+        try { wm.addView(view, params); overlay = view; moveTaskToBack(true) }
+        catch (_: Exception) { status = "Unable to show overlay" }
+    }
     private var photo by mutableStateOf<android.graphics.Bitmap?>(null)
     private val cameraPreview = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         photo = bitmap
@@ -97,6 +139,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
         modelReady = modelFile.exists()
         learned = prefs.getString("learned", "") ?: ""
         projects = prefs.getString("projects", "") ?: ""
@@ -239,6 +282,7 @@ class MainActivity : ComponentActivity() {
                 OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
                 OutlinedTextField(projects, { projects = it; prefs.edit().putString("projects", it).apply() }, label = { Text("Projects and tasks") })
                 OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
+                TextButton(onClick = { settings = false; showOverlay() }) { Text("Floating Zira") }
                 Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
                 Text(if (modelReady) "Model imported" else "No model installed")
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
@@ -247,5 +291,5 @@ class MainActivity : ComponentActivity() {
             }
         },confirmButton = { TextButton(onClick = { settings = false }) { Text("Close") } })
     }
-    override fun onDestroy() { speech?.stop(); speech?.shutdown(); super.onDestroy() }
+    override fun onDestroy() { hideOverlay(); unregisterReceiver(screenOff); speech?.stop(); speech?.shutdown(); super.onDestroy() }
 }
