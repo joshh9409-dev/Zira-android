@@ -150,6 +150,8 @@ class MainActivity : ComponentActivity() {
         var settings by remember { mutableStateOf(false) }
         var pendingSearch by remember { mutableStateOf<String?>(null) }
         var pendingShare by remember { mutableStateOf<String?>(null) }
+        var reminder by remember { mutableStateOf(false) }
+        var reminderMinutes by remember { mutableStateOf("10") }
         val pulse = rememberInfiniteTransition(label = "hologram")
         val scale by pulse.animateFloat(initialValue = 0.98f, targetValue = 1.02f,
             animationSpec = infiniteRepeatable(tween(if (busy) 600 else 2200), RepeatMode.Reverse), label = "pulse")
@@ -166,6 +168,7 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(draft,{ draft = it },Modifier.fillMaxWidth(),label = { Text("Talk to Zira") })
             Row {
                 TextButton(enabled = draft.isNotBlank() && !busy, onClick = { pendingSearch = draft }) { Text("Research") }
+                TextButton(onClick = { reminder = true }) { Text("Timer") }
                 TextButton(enabled = messages.any { it.first == "assistant" }, onClick = { pendingShare = messages.lastOrNull { it.first == "assistant" }?.second }) { Text("Export reply") }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
@@ -180,6 +183,18 @@ class MainActivity : ComponentActivity() {
                 Button(enabled = !busy && draft.isNotBlank(),onClick = { val text = draft; if (modelReady) draft = ""; send(text) }) { Text("Send") }
             }
         }
+        if (reminder) AlertDialog(
+            onDismissRequest = { reminder = false },
+            title = { Text("Set timer using Clock") },
+            text = { OutlinedTextField(reminderMinutes, { reminderMinutes = it }, label = { Text("Minutes (1–1440)") }) },
+            confirmButton = { TextButton(enabled = reminderMinutes.toIntOrNull() in 1..1440, onClick = {
+                val seconds = (reminderMinutes.toIntOrNull() ?: 10) * 60
+                reminder = false
+                try { startActivity(Intent(android.provider.AlarmClock.ACTION_SET_TIMER).putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Zira timer").putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)) }
+                catch (_: Exception) { status = "Clock timer unavailable" }
+            }) { Text("Open Clock") } },
+            dismissButton = { TextButton(onClick = { reminder = false }) { Text("Cancel") } }
+        )
         if (pendingShare != null) AlertDialog(
             onDismissRequest = { pendingShare = null },
             title = { Text("Approve export") },
