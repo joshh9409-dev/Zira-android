@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var modelReady by mutableStateOf(false)
     private var engine: LlmInference? = null
     private var learned by mutableStateOf("")
+    private var wardrobe by mutableStateOf("Original blue holographic bodysuit")
     private var proactive by mutableStateOf(false)
     private var lastReview by mutableStateOf(0L)
     private var projects by mutableStateOf("")
@@ -144,6 +145,7 @@ class MainActivity : ComponentActivity() {
         registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
         modelReady = modelFile.exists()
         learned = prefs.getString("learned", "") ?: ""
+        wardrobe = prefs.getString("wardrobe", wardrobe) ?: wardrobe
         proactive = prefs.getBoolean("proactive", false)
         lastReview = prefs.getLong("lastReview", 0L)
         projects = prefs.getString("projects", "") ?: ""
@@ -170,7 +172,7 @@ class MainActivity : ComponentActivity() {
         messages.add("user" to text)
         persist()
         val history = messages.takeLast(30).toList()
-        val context = "Personality: $personality; Approved memory: $learned; Projects: $projects; Battery: $battery percent"
+        val context = "Personality: $personality; Preferred avatar wardrobe: $wardrobe; Approved memory: $learned; Projects: $projects; Battery: $battery percent"
         busy = true
         status = "Thinking"
         Thread {
@@ -320,6 +322,11 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { settings = false; feedbackOpen = true }) { Text("Teach Zira a lesson") }
                 OutlinedTextField(learned, { learned = it; prefs.edit().putString("learned", it).apply() }, label = { Text("Approved memory") })
                 OutlinedTextField(projects, { projects = it; prefs.edit().putString("projects", it).apply() }, label = { Text("Projects and tasks") })
+                OutlinedTextField(wardrobe, { wardrobe = it; prefs.edit().putString("wardrobe", it).apply() }, label = { Text("Preferred avatar outfit") })
+                TextButton(enabled = modelReady && !busy, onClick = {
+                    settings = false
+                    send("Write an image generation prompt for a self-portrait of Zira: adult feminine electric-blue hologram, long blue hair tied back, dark sci-fi HUD. Outfit preference: " + wardrobe + ". Preserve her identity. Return a prompt only, not an image.")
+                }) { Text("Prepare self-portrait prompt") }
                 OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
                 TextButton(onClick = { settings = false; showOverlay() }) { Text("Floating Zira") }
                 Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
