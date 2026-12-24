@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -22,7 +25,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Visible preview only. No capture, storage, network connection, or audio. */
+/** Visible preview plus explicit local frame analysis. No storage, network connection, or audio. */
 class ZiraCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private val handler = Handler(Looper.getMainLooper())
     private var device: CameraDevice? = null
@@ -31,6 +34,8 @@ class ZiraCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var view: TextureView
     private lateinit var notice: TextView
     private var resumed = false
+    private var analysisEpoch=0L
+    private var analysing=false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,14 +44,15 @@ class ZiraCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         view = TextureView(this).apply { surfaceTextureListener = this@ZiraCameraActivity }
         notice = TextView(this).apply {
-            text = "LIVE CAMERA • preview only • nothing saved or uploaded"
+            text = "LIVE CAMERA • tap Analyse frame • nothing saved or uploaded"
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(12,16,12,16)
         }
+        val analyse = Button(this).apply { text = "Analyse frame on this phone"; setOnClickListener { analyseFrame() } }
         val close = Button(this).apply { text = "Close camera"; setOnClickListener { finish() } }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(4,19,35))
             addView(notice,LinearLayout.LayoutParams(-1,-2))
-            addView(view,LinearLayout.LayoutParams(-1,0,1f)); addView(close,LinearLayout.LayoutParams(-1,-2))
+            addView(view,LinearLayout.LayoutParams(-1,0,1f)); addView(analyse,LinearLayout.LayoutParams(-1,-2)); addView(close,LinearLayout.LayoutParams(-1,-2))
         }
         setContentView(layout)
     }
@@ -103,6 +109,25 @@ class ZiraCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             },handler)
         } catch (_:Exception) { cameraError() }
     }
+    private fun analyseFrame() {
+        if(!resumed || !InteractionGuard.unlocked(this) || !view.isAvailable || session==null || analysing) return
+        val bitmap = view.getBitmap(640,640) ?: return
+        val epoch=++analysisEpoch
+        analysing=true
+        notice.text="Analysing one frame locally…"
+        val labeler=ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(.55f).build())
+        labeler.process(InputImage.fromBitmap(bitmap,0)).addOnSuccessListener { labels ->
+            if(resumed && epoch==analysisEpoch && InteractionGuard.unlocked(this)) {
+                val visible=labels.sortedByDescending { it.confidence }.take(5).filterNot { ZiraPolicy.privateContent(it.text) }
+                notice.text=if(visible.isEmpty()) "No confident labels, sir." else "Possible contents, sir (not full visual understanding): "+visible.joinToString(", "){it.text}
+            }
+        }.addOnFailureListener {
+            if(resumed && epoch==analysisEpoch && InteractionGuard.unlocked(this)) notice.text="Couldn't analyse this frame, sir."
+        }.addOnCompleteListener {
+            labeler.close(); bitmap.recycle()
+            if(epoch==analysisEpoch)analysing=false
+        }
+    }
     private fun cameraError() {
         closeCamera()
         if (::notice.isInitialized) notice.text="Camera unavailable. Close this screen and try again."
@@ -113,7 +138,7 @@ class ZiraCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         runCatching { surface?.release() }; surface=null
     }
     override fun onPause() {
-        resumed=false; handler.removeCallbacks(lockCheck); closeCamera(); super.onPause(); finish()
+        resumed=false; analysisEpoch++; analysing=false; if(::notice.isInitialized)notice.text="Camera closed"; handler.removeCallbacks(lockCheck); closeCamera(); super.onPause(); finish()
     }
     override fun onSurfaceTextureAvailable(surface:SurfaceTexture,width:Int,height:Int) { open(surface) }
     override fun onSurfaceTextureSizeChanged(surface:SurfaceTexture,width:Int,height:Int) {}

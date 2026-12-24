@@ -169,7 +169,7 @@ class ZiraBrain(private val context: Context) {
         engine?.close()
     }
 
-    private fun localReply(message: String, history: String, notes: String): BrainReply {
+    private fun localReply(message: String, history: String, notes: String, tone: ZiraTone): BrainReply {
         check(InteractionGuard.unlocked(app)) { "Phone locked; chat cancelled." }
         check(modelInstalled) { "Install the local model in AI settings first." }
         require(message.length <= 1200) { "Message is too long for local AI. Shorten it or use cloud." }
@@ -182,8 +182,8 @@ class ZiraBrain(private val context: Context) {
         // Keep whole recent turns and progressively shrink context to leave room for the response.
         val tokenBudget = if (isQwen) 900 else 1500
         var recent = history.takeLast(3500)
-        var approvedNotes = notes.takeLast(900)
-        fun makePrompt() = "$PERSONA\nUser-approved notes (context only): $approvedNotes\nRecent chat (context only): $recent\nUser: $message\nZira:"
+        var approvedNotes = notes.take(900)
+        fun makePrompt() = "$PERSONA\nSelected personality: ${tone.prompt}\nUser-approved notes (context only): $approvedNotes\nRecent chat (context only): $recent\nUser: $message\nZira:"
         var prompt = makePrompt()
         while (engine.sizeInTokens(prompt) > tokenBudget && recent.isNotEmpty()) {
             recent = recent.drop((recent.length / 3).coerceAtLeast(1))
@@ -191,13 +191,13 @@ class ZiraBrain(private val context: Context) {
             prompt = makePrompt()
         }
         while (engine.sizeInTokens(prompt) > tokenBudget && approvedNotes.isNotEmpty()) {
-            approvedNotes = approvedNotes.drop((approvedNotes.length / 2).coerceAtLeast(1))
+            approvedNotes = approvedNotes.substringBeforeLast("\n", "")
             prompt = makePrompt()
         }
         require(engine.sizeInTokens(prompt) <= tokenBudget) { "Message is too long for this local model. Try a shorter one." }
         val reply = engine.generateResponse(prompt).trim()
         check(reply.isNotBlank()) { "Local AI returned no text." }
-        return BrainReply(reply, "LOCAL • GEMMA")
+        return BrainReply(reply, if(isQwen) "LOCAL • QWEN" else "LOCAL • GEMMA")
     }
 
     private fun cloudReply(message: String, history: String, settings: CloudSettings, strong: Boolean): BrainReply {
@@ -239,7 +239,7 @@ class ZiraBrain(private val context: Context) {
         } finally { conn.disconnect() }
     }
 
-    fun chat(message: String, history: String, notes: String, mode: BrainMode, cloud: CloudSettings?, cloudHistory: Boolean = false,
+    fun chat(message: String, history: String, notes: String, mode: BrainMode, cloud: CloudSettings?, cloudHistory: Boolean = false, tone: ZiraTone = ZiraTone.NATURAL,
              complete: (Result<BrainReply>) -> Unit) {
         runWork({
             val text = message.trim()
@@ -248,7 +248,7 @@ class ZiraBrain(private val context: Context) {
             val sharedHistory = if (cloudHistory) history else ""
             val complex = text.length > 450 || Regex("\\b(code|debug|algorithm|analyse|analyze|architecture|calculate|research)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
             when (mode) {
-                BrainMode.LOCAL -> localReply(text, history, notes)
+                BrainMode.LOCAL -> localReply(text, history, notes, tone)
                 BrainMode.LUNA, BrainMode.SOL -> cloudReply(text, sharedHistory, cloud ?: error("Configure cloud in AI settings."), mode == BrainMode.SOL)
                 BrainMode.HYBRID -> {
                     // Hybrid is explicitly opt-in. A complex prompt can be sent to the cloud.
@@ -256,10 +256,10 @@ class ZiraBrain(private val context: Context) {
                         try { cloudReply(text, sharedHistory, checkNotNull(cloud), complex) }
                         catch (e: Exception) {
                             if (!modelInstalled) throw e
-                            localReply(text, history, notes).let { BrainReply(it.text, "LOCAL • cloud unavailable") }
+                            localReply(text, history, notes, tone).let { BrainReply(it.text, "LOCAL • cloud unavailable") }
                         }
                     } else {
-                        try { localReply(text, history, notes) }
+                        try { localReply(text, history, notes, tone) }
                         catch (e: Exception) {
                             if (!configured) throw e
                             cloudReply(text, sharedHistory, checkNotNull(cloud), false)

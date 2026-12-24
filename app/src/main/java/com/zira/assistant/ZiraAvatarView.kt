@@ -31,6 +31,11 @@ class ZiraAvatarView(context: Context, private val onError: (String) -> Unit) :
 
     /** Called from Compose updates, on the UI thread. No renderer access until a frame. */
     fun setPose(pose: ZiraPose) { requestedPose = if(pose==ZiraPose.AUTO) ZiraPose.STAND else pose }
+    /** A user-requested picture of the displayed model, not a generated AI image. */
+    fun capturePicture(): android.graphics.Bitmap? {
+        if(!InteractionGuard.unlocked(context) || !isAttachedToWindow) return null
+        return texture?.takeIf { it.isAvailable }?.bitmap
+    }
     private var lastNanos = 0L
     private val choreographer = Choreographer.getInstance()
 

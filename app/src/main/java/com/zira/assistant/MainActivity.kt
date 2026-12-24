@@ -69,10 +69,12 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
     private var lastSource by mutableStateOf("DEVICE")
     private var turns by mutableStateOf<List<ZiraChatTurn>>(emptyList())
     private var persistChat by mutableStateOf(false)
+    private var tone by mutableStateOf(ZiraTone.NATURAL)
     private var shareCloudHistory by mutableStateOf(false)
     private var modelTransfer by mutableStateOf(false)
     private var wakeAfterPermission = false
     // Cleared directly on lock/pause, not by an asynchronous Compose effect.
+    private var avatarPicture by mutableStateOf<Bitmap?>(null)
     private var imagePreview by mutableStateOf<Bitmap?>(null)
     private var previewUri by mutableStateOf<Uri?>(null)
     private var imageLabels by mutableStateOf("")
@@ -112,6 +114,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         persistChat = prefs.getBoolean("persist_chat", false)
+        tone = runCatching { ZiraTone.valueOf(prefs.getString("personality_tone", "NATURAL") ?: "NATURAL") }.getOrDefault(ZiraTone.NATURAL)
         shareCloudHistory = prefs.getBoolean("share_cloud_history", false)
         if(persistChat) turns = storedList("chat_turns").mapNotNull { raw ->
             runCatching { JSONObject(raw).let { ZiraChatTurn(it.getString("user"),it.getString("zira")) } }.getOrNull()
@@ -187,7 +190,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         pending = null
         pendingNote = null
         busy = false
-        previewUri=null; imagePreview=null; imageLabels=""; analysingPhoto=false
+        previewUri=null; imagePreview=null; avatarPicture=null; imageLabels=""; analysingPhoto=false
         WakeSession.end()
         if (::voice.isInitialized) voice.stop()
         if (flashOn) { runCatching { PhoneActions.torch(this,false) }; flashOn = false }
@@ -282,14 +285,19 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 status="THINKING • ${mode.name}"
                 response=""
                 val requestGeneration=generation
-                brain.chat(text,transcript,notes.joinToString("\n"),mode,cloudSettings,shareCloudHistory) { result ->
+                brain.chat(text,transcript,ZiraPersonalization.relevantNotes(text,notes),mode,cloudSettings,shareCloudHistory,tone) { result ->
                     if(requestGeneration!=generation || !canInteract()) return@chat
                     busy=false
                     result.fold(onSuccess={ reply ->
                         lastSource=reply.source
                         val clean=ZiraPolicy.cleanReply(reply.text)
                         addTurn(text,clean)
-                        answer(clean)
+                        val emotion = when (tone) {
+                            ZiraTone.PLAYFUL -> ZiraEmotionalVoice.Emotion.PLAYFUL
+                            ZiraTone.FOCUSED -> ZiraEmotionalVoice.Emotion.FOCUSED
+                            ZiraTone.NATURAL -> if (clean.endsWith("?")) ZiraEmotionalVoice.Emotion.CURIOUS else ZiraEmotionalVoice.Emotion.NEUTRAL
+                        }
+                        answer(clean, emotion)
                         if(!WakeSession.active) WakeSession.resumeCapture()
                     },onFailure={ error ->
                         WakeSession.resumeCapture()
@@ -351,8 +359,12 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         var showImageCreator by rememberSaveable { mutableStateOf(false) }
         var customImagePrompt by rememberSaveable { mutableStateOf("") }
         var showChatHistory by rememberSaveable { mutableStateOf(false) }
+        var expandedChat by rememberSaveable { mutableStateOf(false) }
+        var feedback by remember { mutableStateOf("") }
+        var showFeedback by remember { mutableStateOf(false) }
         var input by rememberSaveable { mutableStateOf("") }
         var avatarError by remember { mutableStateOf<String?>(null) }
+        var avatarView by remember { mutableStateOf<ZiraAvatarView?>(null) }
         var selected by remember { mutableStateOf(prefs.getString("outfit", "professional") ?: "professional") }
         var selfStyle by remember { mutableStateOf(prefs.getBoolean("self_style", true)) }
         var gallery by remember { mutableStateOf(storedList("gallery")) }
@@ -434,7 +446,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         LaunchedEffect(reviewEpoch) {
             showPoses=false; pendingProposalApproval=null; editIndex=null; deleteIndex=null
             confirmClear=false;confirmDeleteModel=false;confirmRevokeFolder=false
-            showImageCreator=false;showChatHistory=false
+            showImageCreator=false;showChatHistory=false;showFeedback=false;feedback=""
         }
         if(showPoses) {
             AlertDialog(onDismissRequest={showPoses=false},title={Text("Zira poses")},
@@ -515,6 +527,47 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 }){Text("Analyse photo")}},
                 dismissButton={TextButton(onClick={closePhoto()}){Text("Close")}})
         }
+        avatarPicture?.let { picture ->
+            AlertDialog(onDismissRequest={avatarPicture=null},title={Text("Zira portrait")},
+                text={Column { Image(picture.asImageBitmap(),contentDescription="Actual avatar picture",modifier=Modifier.fillMaxWidth().heightIn(max=400.dp),contentScale=ContentScale.Fit)
+                    Text("This is a picture of the live 3D avatar, not a text-to-image AI result.") }},
+                confirmButton={TextButton(onClick={
+                    if(canInteract()) {
+                        if(Build.VERSION.SDK_INT>=29) {
+                            val resolver=contentResolver
+                            val values=android.content.ContentValues().apply {
+                                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"Zira-${System.currentTimeMillis()}.png")
+                                put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/png")
+                                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,"Pictures/Zira")
+                                put(android.provider.MediaStore.Images.Media.IS_PENDING,1)
+                            }
+                            var saved:Uri?=null
+                            runCatching {
+                                val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values))
+                                saved=uri
+                                check(canInteract())
+                                check(resolver.openOutputStream(uri)?.use { picture.compress(Bitmap.CompressFormat.PNG,100,it) }==true)
+                                check(canInteract())
+                                val done=android.content.ContentValues().apply { put(android.provider.MediaStore.Images.Media.IS_PENDING,0) }
+                                resolver.update(uri,done,null,null)
+                            }.onSuccess { answer("Portrait saved to Pictures/Zira, sir.",spoken=false) }
+                             .onFailure { saved?.let { runCatching { resolver.delete(it,null,null) } };answer("Couldn't save the portrait, sir.",spoken=false) }
+                        } else answer("Saving portraits needs Android 10 or newer, sir.",spoken=false)
+                        avatarPicture=null
+                    }
+                }){Text("Save picture")}}, dismissButton={TextButton(onClick={avatarPicture=null}){Text("Close")}})
+        }
+        if(showFeedback) AlertDialog(onDismissRequest={showFeedback=false;feedback=""}, title={Text("Teach Zira")},
+            text={Column { Text("Describe a correction or preference. You will review the note before it is saved locally.")
+                OutlinedTextField(feedback,{feedback=it.take(500)},label={Text("Your correction")}, modifier=Modifier.fillMaxWidth()) }},
+            confirmButton={TextButton(enabled=feedback.isNotBlank(),onClick={
+                if(canInteract()) {
+                    val note=ZiraPersonalization.correction(feedback)
+                    showFeedback=false;feedback=""
+                    if(note!=null){WakeSession.end();pendingNote=note}
+                    else answer("That note cannot be stored, sir.",spoken=false)
+                }
+            }){Text("Review note")}}, dismissButton={TextButton(onClick={showFeedback=false;feedback=""}){Text("Cancel")}})
         if(showChatHistory) AlertDialog(onDismissRequest={showChatHistory=false},title={Text("Conversation history")},
             text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(turns.isEmpty()) Text("No completed conversations yet, sir.")
@@ -760,7 +813,15 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 when(page) {
                     "memory" -> {
                         Text("Private memory",fontSize=25.sp,color=Blue)
-                        Text("Only explicit, reviewed notes are saved. Review, edit or delete each item. No inferred personal data.")
+                        Text("Only explicit, reviewed notes are saved. Local AI prioritises relevant approved notes; review, edit or delete them. No inferred personal data.")
+                        Button(onClick={if(canInteract())showFeedback=true}){Text("Teach Zira a correction")}
+                        Text("Personality (local AI)",color=Blue,fontWeight=FontWeight.Bold)
+                        ZiraTone.entries.forEach { choice ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                RadioButton(selected=tone==choice,onClick={if(canInteract()){tone=choice;prefs.edit().putString("personality_tone",choice.name).apply()}})
+                                Text(choice.label)
+                            }
+                        }
                         if(notes.isEmpty())Text("No notes saved yet.")
                         notes.forEachIndexed { index,note ->
                             Card(Modifier.fillMaxWidth()) {
@@ -823,6 +884,19 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     "controls" -> {
                         Text("Phone controls",fontSize=25.sp,color=Blue)
                         Text("Every external action must be reviewed while unlocked, sir. The system remains in control of calls, SMS and settings.")
+                        Text("Floating Zira shortcut (optional)",color=Blue,fontWeight=FontWeight.Bold)
+                        Text("An unlocked-only button opens Zira. It does not monitor other apps, listen, or read the screen. Android shows a service notification while active. Long-press to close.")
+                        OutlinedButton(onClick={
+                            if(canInteract()) {
+                                if(!android.provider.Settings.canDrawOverlays(this@MainActivity)) {
+                                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName"))) }
+                                        .onFailure { answer("Overlay permission settings unavailable, sir.",spoken=false) }
+                                } else runCatching {
+                                    startForegroundService(Intent(this@MainActivity,ZiraFloatingService::class.java))
+                                }.onFailure { answer("Android blocked the floating shortcut, sir.",spoken=false) }
+                            }
+                        }){Text("Enable floating shortcut")}
+                        TextButton(onClick={stopService(Intent(this@MainActivity,ZiraFloatingService::class.java))}){Text("Close floating shortcut")}
                         val commands=listOf("call 07123456789","text 07123456789: Hello","alarm 07:30","timer 5 minutes","torch on","torch off","brightness 60","wifi settings","bluetooth settings","sound settings","open music","open downloads","look at image","open camera","search web for …","compare prices for …","find public profile …","find app …","uninstall …","remember …","propose upgrade …","sit down","kneel","crouch","hands on hips","stand up","pose auto")
                         commands.forEach{Text(it,color=Blue)}
                         OutlinedButton(onClick={
@@ -879,10 +953,10 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     Text(if(!modelInstalled && mode==BrainMode.LOCAL) "Install free AI • Settings" else "AI: ${mode.label} • Settings", color = Blue, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if(!expandedChat) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     if (avatarError == null) {
                         AndroidView(
-                            factory = { ctx -> ZiraAvatarView(ctx) { message -> avatarError = message } },
+                            factory = { ctx -> ZiraAvatarView(ctx) { message -> avatarError = message }.also { avatarView=it } },
                             update = { avatar -> avatar.setPose(ZiraPose.resolve(poseChoice,status,busy,WakeSession.active)) },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -894,10 +968,25 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     }
                 }
                 avatarError?.let { Text(it, fontSize = 10.sp, color = Color(0xFFFFC96B)) }
-                if (currentUser.isNotBlank()) Text("You: $currentUser", color = Blue, fontSize = 11.sp,
-                    maxLines = 2, modifier = Modifier.fillMaxWidth())
-                Text(if (busy) "Zira is thinking…" else "$lastSource  |  $response", modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)
-                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp), color = Color.White)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                    TextButton(onClick={expandedChat=!expandedChat}){Text(if(expandedChat) "Show avatar" else "Expand chat")}
+                    if(!expandedChat)TextButton(onClick={if(canInteract())avatarPicture=avatarView?.capturePicture()}){Text("Portrait")}
+                    TextButton(onClick={if(canInteract())showFeedback=true}){Text("Teach Zira")}
+                }
+                val chatScroll=rememberScrollState()
+                LaunchedEffect(turns.size,response,busy,expandedChat){chatScroll.scrollTo(chatScroll.maxValue)}
+                val chatModifier=if(expandedChat)Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max=160.dp)
+                Column(chatModifier.verticalScroll(chatScroll).padding(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    turns.takeLast(24).forEach { turn ->
+                        Text("You: "+turn.user,color=Blue,fontSize=12.sp,modifier=Modifier.fillMaxWidth())
+                        Text("Zira: "+turn.zira,color=Color.White,modifier=Modifier.fillMaxWidth())
+                    }
+                    // Do not duplicate the latest completed turn. Keep commands and errors visible separately.
+                    if (busy || turns.lastOrNull()?.zira != response || turns.isEmpty()) {
+                        if(currentUser.isNotBlank())Text("You: $currentUser",color=Blue,fontSize=12.sp)
+                        Text(if(busy) "Zira is thinking…" else "$lastSource  |  $response",color=Color.White)
+                    }
+                }
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },
                     label = { Text("Talk to Zira") }, singleLine = true,

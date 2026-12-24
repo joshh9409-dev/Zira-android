@@ -18,13 +18,27 @@ android {
         applicationId = "com.zira.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.7-dev"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    val signingFile = System.getenv("ZIRA_SIGNING_FILE")
+    val signingPassword = System.getenv("ZIRA_SIGNING_PASSWORD")
+    val signingAlias = System.getenv("ZIRA_SIGNING_ALIAS")
+    val signingKeyPassword = System.getenv("ZIRA_SIGNING_KEY_PASSWORD")
+    if (listOf(signingFile, signingPassword, signingAlias, signingKeyPassword).all { !it.isNullOrBlank() }) {
+        signingConfigs.create("ziraStable") {
+            storeFile = file(signingFile!!)
+            storePassword = signingPassword
+            keyAlias = signingAlias
+            keyPassword = signingKeyPassword
+        }
+        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("ziraStable")
     }
 
     buildFeatures {

@@ -9,6 +9,7 @@ on:
       - feature/zira-v05-privacy
       - feature/zira-v06-poses
       - feature/zira-v061-conversation
+      - feature/zira-v07-personality-preview
   pull_request:
     branches:
       - main
@@ -41,7 +42,21 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build APK
-        run: gradle testDebugUnitTest assembleDebug
+        env:
+          ZIRA_SIGNING_KEYSTORE_B64: ${{ secrets.ZIRA_SIGNING_KEYSTORE_B64 }}
+          ZIRA_SIGNING_PASSWORD: ${{ secrets.ZIRA_SIGNING_PASSWORD }}
+          ZIRA_SIGNING_ALIAS: ${{ secrets.ZIRA_SIGNING_ALIAS }}
+          ZIRA_SIGNING_KEY_PASSWORD: ${{ secrets.ZIRA_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -eu
+          if [ -n "$ZIRA_SIGNING_KEYSTORE_B64" ]; then
+            umask 077
+            export ZIRA_SIGNING_FILE="$RUNNER_TEMP/zira-release.jks"
+            trap 'rm -f "$ZIRA_SIGNING_FILE"' EXIT
+            printf '%s' "$ZIRA_SIGNING_KEYSTORE_B64" | base64 --decode > "$ZIRA_SIGNING_FILE"
+            test -n "$ZIRA_SIGNING_PASSWORD" && test -n "$ZIRA_SIGNING_ALIAS" && test -n "$ZIRA_SIGNING_KEY_PASSWORD"
+          fi
+          gradle testDebugUnitTest assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
