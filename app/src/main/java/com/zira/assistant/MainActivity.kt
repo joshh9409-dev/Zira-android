@@ -329,6 +329,13 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Prepare self-portrait prompt") }
                 OutlinedTextField(personality, { personality = it; prefs.edit().putString("personality", it).apply() }, label = { Text("Personality") })
                 TextButton(onClick = { settings = false; showOverlay() }) { Text("Floating Zira") }
+                TextButton(onClick = {
+                    settings = false
+                    val launch = packageManager.getLaunchIntentForPackage("io.github.xororz.localdream")
+                    if (launch != null) {
+                        try { startActivity(launch) } catch (_: Exception) { status = "Image engine unavailable" }
+                    } else status = "Install Local Dream and a compatible image model first"
+                }) { Text("Open offline image generator") }
                 Text("Import a compatible MediaPipe LLM Inference .task model. Chat inference runs on this device. Speech recognition requests offline mode, but availability depends on your Android speech service.")
                 Text(if (modelReady) "Model imported" else "No model installed")
                 TextButton(enabled = !busy,onClick = { modelPicker.launch(arrayOf("*/*")); settings = false }) { Text("Import model") }
