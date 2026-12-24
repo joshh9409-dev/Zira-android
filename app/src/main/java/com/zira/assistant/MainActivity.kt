@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,11 @@ class MainActivity : ComponentActivity() {
     private var projects by mutableStateOf("")
     private var personality by mutableStateOf("Confident, witty, friendly and concise")
     private var battery by mutableStateOf(0)
+    private var photo by mutableStateOf<android.graphics.Bitmap?>(null)
+    private val cameraPreview = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        photo = bitmap
+        status = if (bitmap != null) "Camera preview ready; AI vision not installed" else "Camera cancelled"
+    }
     private val batteryReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             val level = intent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -162,6 +168,10 @@ class MainActivity : ComponentActivity() {
             Text("Battery: $battery% • Private local chat",color = Color(0xFFBCEAFF),fontSize = 12.sp)
             if (battery in 0..15) Text("Low battery • Consider charging", color = Color(0xFFFFCC80), fontSize = 12.sp)
             Image(painterResource(R.drawable.file_0000000096a881f4820a61c7eda09a66),"Zira",Modifier.fillMaxWidth().height(160.dp).scale(scale),contentScale = ContentScale.Fit)
+            photo?.let { bitmap ->
+                Image(bitmap.asImageBitmap(), "User camera preview", Modifier.fillMaxWidth().height(100.dp), contentScale = ContentScale.Fit)
+                TextButton(onClick = { photo = null }) { Text("Discard photo") }
+            }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages) { item -> Text((if (item.first == "user") "Josh: " else "Zira: ") + item.second,color = Color.White) }
             }
@@ -169,6 +179,11 @@ class MainActivity : ComponentActivity() {
             Row {
                 TextButton(enabled = draft.isNotBlank() && !busy, onClick = { pendingSearch = draft }) { Text("Research") }
                 TextButton(onClick = { reminder = true }) { Text("Timer") }
+                TextButton(onClick = {
+                    if (!getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+                        try { cameraPreview.launch(null) } catch (_: Exception) { status = "Camera unavailable" }
+                    }
+                }) { Text("Camera") }
                 TextButton(enabled = messages.any { it.first == "assistant" }, onClick = { pendingShare = messages.lastOrNull { it.first == "assistant" }?.second }) { Text("Export reply") }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
