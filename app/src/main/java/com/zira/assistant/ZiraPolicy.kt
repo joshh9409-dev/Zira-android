@@ -39,7 +39,7 @@ object ZiraPolicy {
         val clean = value.replace(Regex("\\bJosh\\b", RegexOption.IGNORE_CASE), "sir").trim()
         if (clean.isBlank()) return "I have no response yet, sir."
         return if (Regex("\\bsir\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)) clean
-            else "$clean\nSir, let me know if you need anything else."
+            else "Sir, $clean"
     }
 
     fun parse(raw: String): ZiraCommand {

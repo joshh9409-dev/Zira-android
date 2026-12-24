@@ -54,7 +54,7 @@ object WakeSession {
         return true
     }
     fun touch() { if (active) deadline = SystemClock.elapsedRealtime() + 30_000L }
-    fun expired(): Boolean = active && SystemClock.elapsedRealtime() >= deadline
+    fun expired(): Boolean = active && !hold && SystemClock.elapsedRealtime() >= deadline
     fun end() {
         val wasActive = active || hold
         active = false
@@ -239,7 +239,7 @@ class ZiraWakeService : Service() {
         WakeSession.status = message
         if (lastNotice == message) return
         lastNotice = message
-        getSystemService(NotificationManager::class.java).notify(ID,notification(message))
+        runCatching { getSystemService(NotificationManager::class.java).notify(ID,notification(message)) }
     }
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),

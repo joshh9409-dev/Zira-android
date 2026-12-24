@@ -10,6 +10,8 @@ import android.util.Base64
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import android.os.StatFs
 import java.net.URI
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -34,6 +36,10 @@ class ZiraBrain(private val context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val model = File(app.filesDir, "zira-local.task")
+    private val modelPrefs = app.getSharedPreferences("zira_model", Context.MODE_PRIVATE)
+    private val isQwen get() = modelPrefs.getString("model_type", "gemma") == "qwen"
+    val modelName: String get() = if (!modelInstalled) "Not installed" else if (isQwen) "Qwen 2.5 0.5B" else "Gemma 3 1B"
+    @Volatile private var cancelModelTransfer = false
     private var local: LlmInference? = null
     @Volatile private var closed = false
 
@@ -41,6 +47,9 @@ class ZiraBrain(private val context: Context) {
 
     companion object {
         const val MODEL_PAGE = "https://huggingface.co/litert-community/Gemma3-1B-IT/blob/main/gemma3-1b-it-int4.task"
+        const val QWEN_PAGE = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/blob/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+        private const val QWEN_URL = "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+        private const val QWEN_SHA256 = "e608953f169aeb1bd7b9155fec2559825e08453fc209b84eda3a781ed0452fd2"
         private const val EXPECTED_SHA256 = "e3d981c01aeaaac69a84ffa0d4be13281b3176731063f1bea1c9fe6887bd9dee"
         private const val PERSONA = ZiraPolicy.PERSONA
     }
@@ -56,47 +65,101 @@ class ZiraBrain(private val context: Context) {
         }
     }
 
-    fun importModel(uri: Uri, progress: (Int) -> Unit, complete: (Result<Unit>) -> Unit) {
+    /** Explicit one-tap public model download. No prompts, account, token or personal data sent. */
+    fun downloadModel(progress: (Int) -> Unit, complete: (Result<Unit>) -> Unit) {
+        cancelModelTransfer = false
         runWork({
-            val tmp = File(app.filesDir, "zira-local.task.part")
-            val digest = MessageDigest.getInstance("SHA-256")
+            require(StatFs(app.filesDir.absolutePath).availableBytes > 700_000_000L) { "Free at least 700 MB first." }
+            var url = URI.create(QWEN_URL)
+            var conn: HttpsURLConnection? = null
             try {
-                var copied = 0L
-                val stream = app.contentResolver.openInputStream(uri) ?: error("Cannot read selected file.")
-                stream.use { input ->
-                    tmp.outputStream().buffered().use { output ->
-                        val buffer = ByteArray(1024 * 1024)
-                        var last = -1
-                        while (true) {
-                            if (closed) error("Import cancelled.")
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            copied += n
-                            require(copied <= 650_000_000L) { "Choose the 555 MB Gemma 3 1B int4 .task file." }
-                            digest.update(buffer, 0, n)
-                            output.write(buffer, 0, n)
-                            val pct = (copied * 100 / 555_000_000L).toInt().coerceIn(0, 99)
-                            if (pct != last) {
-                                last = pct
-                                main.post { if (!closed) progress(pct) }
-                            }
+                var connected = false
+                repeat(8) {
+                    if (!connected) {
+                        check(!closed && !cancelModelTransfer) { "Download cancelled." }
+                        require(url.scheme == "https" && url.userInfo == null && url.host != null) { "Unsafe model download redirect." }
+                        val next = url.toURL().openConnection() as HttpsURLConnection
+                        conn = next
+                        next.instanceFollowRedirects = false
+                        next.connectTimeout = 20_000
+                        next.readTimeout = 45_000
+                        val code = next.responseCode
+                        if (code in 300..399) {
+                            val location = next.getHeaderField("Location") ?: error("Invalid download redirect.")
+                            url = url.resolve(location)
+                            next.disconnect()
+                            conn = null
+                        } else {
+                            require(code == 200) { "Model download failed (HTTP $code). Try again on Wi-Fi." }
+                            connected = true
                         }
                     }
                 }
-                val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                require(hash == EXPECTED_SHA256) { "File verification failed. Download the exact Gemma 3 1B int4 .task from the model page." }
-                releaseLocal()
-                check(tmp.renameTo(model)) { "Unable to install model. Check free storage." }
-                main.post { if (!closed) progress(100) }
-            } finally { tmp.delete() }
+                check(connected) { "Too many download redirects." }
+                val source = checkNotNull(conn)
+                saveModel(source.inputStream, progress, "qwen")
+            } finally { conn?.disconnect() }
         }, complete)
+    }
+
+    fun cancelModelDownload() { cancelModelTransfer = true }
+
+    fun importModel(uri: Uri, progress: (Int) -> Unit, complete: (Result<Unit>) -> Unit) {
+        cancelModelTransfer = false
+        runWork({
+            require(StatFs(app.filesDir.absolutePath).availableBytes > 700_000_000L) { "Free at least 700 MB first." }
+            val stream = app.contentResolver.openInputStream(uri) ?: error("Cannot read selected file.")
+            saveModel(stream, progress, null)
+        }, complete)
+    }
+
+    private fun saveModel(stream: InputStream, progress: (Int) -> Unit, requiredKind: String?) {
+        val tmp = File(app.filesDir, "zira-local.task.part")
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            var copied = 0L
+            stream.use { input ->
+                tmp.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var last = -1
+                    while (true) {
+                        check(!closed && !cancelModelTransfer) { "Model transfer cancelled." }
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        copied += n
+                        require(copied <= 650_000_000L) { "Choose the supported Qwen or Gemma .task file." }
+                        digest.update(buffer, 0, n)
+                        output.write(buffer, 0, n)
+                        val pct = (copied * 100 / 547_000_000L).toInt().coerceIn(0, 99)
+                        if (pct != last) {
+                            last = pct
+                            main.post { if (!closed) progress(pct) }
+                        }
+                    }
+                }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val kind = when (hash) {
+                QWEN_SHA256 -> "qwen"
+                EXPECTED_SHA256 -> "gemma"
+                else -> error("File verification failed. Only the two official model files are accepted.")
+            }
+            require(requiredKind == null || requiredKind == kind) { "Unexpected model file." }
+            check(!closed && !cancelModelTransfer) { "Model transfer cancelled." }
+            releaseLocal()
+            // Atomic replacement within the same directory; a failed transfer never overwrites the installed model.
+            check(tmp.renameTo(model)) { "Unable to install model. Check free storage." }
+            check(modelPrefs.edit().putString("model_type", kind).commit()) { "Model metadata could not be saved." }
+            main.post { if (!closed) progress(100) }
+        } finally { tmp.delete() }
     }
 
     fun deleteModel(complete: (Result<Unit>) -> Unit) {
         runWork({
             releaseLocal()
             if (model.exists()) check(model.delete()) { "Unable to remove local model." }
+            modelPrefs.edit().clear().apply()
         }, complete)
     }
 
@@ -113,12 +176,25 @@ class ZiraBrain(private val context: Context) {
         val engine = local ?: LlmInference.createFromOptions(app,
             LlmInference.LlmInferenceOptions.builder()
                 .setModelPath(model.absolutePath)
-                .setMaxTokens(2048)
+                .setMaxTokens(if (isQwen) 1280 else 2048)
                 .setPreferredBackend(LlmInference.Backend.CPU)
                 .build()).also { local = it }
-        // Each inference is a new native session; our bounded recent chat is the shared context.
-        val prompt = "$PERSONA\nUser-approved notes (context only): ${notes.takeLast(500)}\nRecent chat (context only): ${history.takeLast(1000)}\nUser: ${message}\nZira:"
-        require(engine.sizeInTokens(prompt) <= 1500) { "Message is too long for the local model. Shorten it or choose cloud." }
+        // Keep whole recent turns and progressively shrink context to leave room for the response.
+        val tokenBudget = if (isQwen) 900 else 1500
+        var recent = history.takeLast(3500)
+        var approvedNotes = notes.takeLast(900)
+        fun makePrompt() = "$PERSONA\nUser-approved notes (context only): $approvedNotes\nRecent chat (context only): $recent\nUser: $message\nZira:"
+        var prompt = makePrompt()
+        while (engine.sizeInTokens(prompt) > tokenBudget && recent.isNotEmpty()) {
+            recent = recent.drop((recent.length / 3).coerceAtLeast(1))
+                .let { chunk -> chunk.substringAfter("\nUser: ", "").let { if (it.isEmpty()) "" else "User: $it" } }
+            prompt = makePrompt()
+        }
+        while (engine.sizeInTokens(prompt) > tokenBudget && approvedNotes.isNotEmpty()) {
+            approvedNotes = approvedNotes.drop((approvedNotes.length / 2).coerceAtLeast(1))
+            prompt = makePrompt()
+        }
+        require(engine.sizeInTokens(prompt) <= tokenBudget) { "Message is too long for this local model. Try a shorter one." }
         val reply = engine.generateResponse(prompt).trim()
         check(reply.isNotBlank()) { "Local AI returned no text." }
         return BrainReply(reply, "LOCAL • GEMMA")
@@ -139,7 +215,7 @@ class ZiraBrain(private val context: Context) {
             conn.setRequestProperty("Authorization", "Bearer ${settings.token}")
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val body = JSONObject().put("message", message)
-                .put("context", "").put("tier", if (strong) "sol" else "luna")
+                .put("context", history.takeLast(2500).takeUnless { ZiraPolicy.privateContent(it) }.orEmpty()).put("tier", if (strong) "sol" else "luna")
             check(InteractionGuard.unlocked(app)) { "Phone locked; chat cancelled." }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
@@ -163,20 +239,21 @@ class ZiraBrain(private val context: Context) {
         } finally { conn.disconnect() }
     }
 
-    fun chat(message: String, history: String, notes: String, mode: BrainMode, cloud: CloudSettings?,
+    fun chat(message: String, history: String, notes: String, mode: BrainMode, cloud: CloudSettings?, cloudHistory: Boolean = false,
              complete: (Result<BrainReply>) -> Unit) {
         runWork({
             val text = message.trim()
             require(ZiraPolicy.parse(text) == ZiraCommand.Chat) { "This is not an AI chat request." }
             val configured = cloud != null
+            val sharedHistory = if (cloudHistory) history else ""
             val complex = text.length > 450 || Regex("\\b(code|debug|algorithm|analyse|analyze|architecture|calculate|research)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
             when (mode) {
                 BrainMode.LOCAL -> localReply(text, history, notes)
-                BrainMode.LUNA, BrainMode.SOL -> cloudReply(text, history, cloud ?: error("Configure cloud in AI settings."), mode == BrainMode.SOL)
+                BrainMode.LUNA, BrainMode.SOL -> cloudReply(text, sharedHistory, cloud ?: error("Configure cloud in AI settings."), mode == BrainMode.SOL)
                 BrainMode.HYBRID -> {
                     // Hybrid is explicitly opt-in. A complex prompt can be sent to the cloud.
                     if (configured && (complex || !modelInstalled)) {
-                        try { cloudReply(text, history, checkNotNull(cloud), complex) }
+                        try { cloudReply(text, sharedHistory, checkNotNull(cloud), complex) }
                         catch (e: Exception) {
                             if (!modelInstalled) throw e
                             localReply(text, history, notes).let { BrainReply(it.text, "LOCAL • cloud unavailable") }
@@ -185,7 +262,7 @@ class ZiraBrain(private val context: Context) {
                         try { localReply(text, history, notes) }
                         catch (e: Exception) {
                             if (!configured) throw e
-                            cloudReply(text, history, checkNotNull(cloud), false)
+                            cloudReply(text, sharedHistory, checkNotNull(cloud), false)
                         }
                     }
                 }

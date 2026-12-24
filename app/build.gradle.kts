@@ -18,8 +18,8 @@ android {
         applicationId = "com.zira.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.6.1"
     }
 
     compileOptions {
@@ -50,6 +50,7 @@ dependencies {
 
     implementation("com.google.mediapipe:tasks-genai:0.10.25")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

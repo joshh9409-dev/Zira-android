@@ -21,6 +21,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -61,7 +67,17 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
     private var modelInstalled by mutableStateOf(false)
     private var brainNotice by mutableStateOf("")
     private var lastSource by mutableStateOf("DEVICE")
-    private var transcript by mutableStateOf("")
+    private var turns by mutableStateOf<List<ZiraChatTurn>>(emptyList())
+    private var persistChat by mutableStateOf(false)
+    private var shareCloudHistory by mutableStateOf(false)
+    private var modelTransfer by mutableStateOf(false)
+    private var wakeAfterPermission = false
+    // Cleared directly on lock/pause, not by an asynchronous Compose effect.
+    private var imagePreview by mutableStateOf<Bitmap?>(null)
+    private var previewUri by mutableStateOf<Uri?>(null)
+    private var imageLabels by mutableStateOf("")
+    private var analysingPhoto by mutableStateOf(false)
+    private val transcript: String get() = ZiraConversation.context(turns, 4000)
     private var currentUser by mutableStateOf("")
     private val prefs by lazy { getSharedPreferences("zira_local", MODE_PRIVATE) }
     private var status by mutableStateOf("READY • LOCAL MODE")
@@ -95,6 +111,11 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        persistChat = prefs.getBoolean("persist_chat", false)
+        shareCloudHistory = prefs.getBoolean("share_cloud_history", false)
+        if(persistChat) turns = storedList("chat_turns").mapNotNull { raw ->
+            runCatching { JSONObject(raw).let { ZiraChatTurn(it.getString("user"),it.getString("zira")) } }.getOrNull()
+        }.let { ZiraConversation.safeTurns(it) }
         notes = storedList("notes")
         proposals = storedList("proposals")
         folderUri = prefs.getString("approved_cloud_folder", "") ?: ""
@@ -117,6 +138,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                     if (!canInteract() || !WakeSession.active) voice.stop()
                     else status = "SPEAKING"
                 } else {
+                    if(state=="ready") voiceNotice=""
                     if (WakeSession.active && !busy) WakeSession.resumeCapture()
                     if (!busy) status = "READY • ${mode.name}"
                 }
@@ -145,6 +167,19 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         prefs.edit().putString(key, JSONArray(values).toString()).apply()
     }
 
+    private fun saveConversation() {
+        if (!persistChat) { prefs.edit().remove("chat_turns").apply(); return }
+        saveList("chat_turns",turns.map { JSONObject().put("user",it.user).put("zira",it.zira).toString() })
+    }
+    private fun addTurn(user:String, reply:String) {
+        turns = ZiraConversation.safeTurns(turns + ZiraChatTurn(user,reply))
+        saveConversation()
+    }
+    private fun clearConversation() {
+        turns = emptyList(); currentUser = ""; response = "New conversation started, sir."; lastSource = "DEVICE"
+        saveConversation()
+    }
+
     private fun canInteract() = resumed && InteractionGuard.unlocked(this)
     private fun suspendInteraction() {
         generation++
@@ -152,6 +187,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         pending = null
         pendingNote = null
         busy = false
+        previewUri=null; imagePreview=null; imageLabels=""; analysingPhoto=false
         WakeSession.end()
         if (::voice.isInitialized) voice.stop()
         if (flashOn) { runCatching { PhoneActions.torch(this,false) }; flashOn = false }
@@ -201,7 +237,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             answer("Text mode, sir.",spoken=false)
             return
         }
-        if (busy || pending != null || pendingNote != null) return
+        if (busy || modelTransfer || pending != null || pendingNote != null) return
         currentUser = if (command == ZiraCommand.Blocked) "[restricted request]" else text.take(500)
         lastSource = "DEVICE"
         when (command) {
@@ -232,20 +268,27 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             }
             ZiraCommand.Chat -> {
                 if(text.lowercase(Locale.UK) in listOf("hello","hi","hey","hello zira","hi zira")) {
-                    answer("Hello, sir. Good to see you.",ZiraEmotionalVoice.Emotion.PLAYFUL); return
+                    val greeting=if(turns.isEmpty()) "Hello, sir. Good to see you." else "Hello again, sir. What would you like to work on?"
+                    addTurn(text,greeting)
+                    answer(greeting,ZiraEmotionalVoice.Emotion.PLAYFUL); return
+                }
+                if(!modelInstalled && (mode==BrainMode.LOCAL || cloudSettings==null)) {
+                    answer("My AI model isn't installed yet, sir. Tap Install free AI below. Until then I can handle approved phone commands, but not hold a full conversation.",spoken=false)
+                    status="AI SETUP REQUIRED"
+                    return
                 }
                 busy=true
                 if (WakeSession.active) WakeSession.pauseCapture()
                 status="THINKING • ${mode.name}"
                 response=""
                 val requestGeneration=generation
-                brain.chat(text,transcript,notes.joinToString("\n"),mode,cloudSettings) { result ->
+                brain.chat(text,transcript,notes.joinToString("\n"),mode,cloudSettings,shareCloudHistory) { result ->
                     if(requestGeneration!=generation || !canInteract()) return@chat
                     busy=false
                     result.fold(onSuccess={ reply ->
                         lastSource=reply.source
                         val clean=ZiraPolicy.cleanReply(reply.text)
-                        transcript=(transcript+"\nUser: $text\nZira: $clean").takeLast(4000)
+                        addTurn(text,clean)
                         answer(clean)
                         if(!WakeSession.active) WakeSession.resumeCapture()
                     },onFailure={ error ->
@@ -265,16 +308,22 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             response = "Offline speech recognition is not available, sir. Text mode still works."
             return
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-            (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
-            response = "Allow the microphone and Zira's own status notification, then enable wake detection again, sir."
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            response = "Allow Zira to use the microphone first, sir."
             return
         }
         runCatching { startForegroundService(Intent(this,ZiraWakeService::class.java).setAction(ZiraWakeService.START)) }
             .onFailure { response = "Android blocked local wake detection. Keep Zira open and try again, sir." }
     }
 
+    private fun enableWakeAfterPermission() {
+        if(wakeAfterPermission && canInteract()) {
+            wakeAfterPermission=false
+            enableWake()
+        }
+    }
     private fun disableWake() {
+        wakeAfterPermission=false
         WakeSession.end()
         stopService(Intent(this,ZiraWakeService::class.java))
         if (::voice.isInitialized) voice.stop()
@@ -293,13 +342,15 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         var editValue by remember { mutableStateOf("") }
         var deleteIndex by remember { mutableStateOf<Int?>(null) }
         var selectedFile by remember { mutableStateOf("") }
-        var imagePreview by remember { mutableStateOf<Bitmap?>(null) }
-        var previewUri by remember { mutableStateOf<Uri?>(null) }
+
         var confirmRevokeFolder by remember { mutableStateOf(false) }
         var pendingProposalApproval by remember { mutableStateOf<Int?>(null) }
         val page = openPage
         var prompt by rememberSaveable { mutableStateOf("") }
         var showPrompt by rememberSaveable { mutableStateOf(false) }
+        var showImageCreator by rememberSaveable { mutableStateOf(false) }
+        var customImagePrompt by rememberSaveable { mutableStateOf("") }
+        var showChatHistory by rememberSaveable { mutableStateOf(false) }
         var input by rememberSaveable { mutableStateOf("") }
         var avatarError by remember { mutableStateOf<String?>(null) }
         var selected by remember { mutableStateOf(prefs.getString("outfit", "professional") ?: "professional") }
@@ -313,8 +364,10 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         var confirmDeleteModel by remember { mutableStateOf(false) }
         val context = LocalContext.current
         val wakePermissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            // Explicitly enable again after granting; never start a microphone from a permission callback.
-            response="Permissions reviewed. Tap Enable wake to start, sir."
+            // This callback follows the explicit Enable wake tap. No automatic wake on launch.
+            wakeAfterPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if(wakeAfterPermission) guardHandler.post { enableWakeAfterPermission() }
+            else response="Microphone permission declined. Text mode remains available, sir."
         }
         val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             response=if(it) "Camera permission granted. Request the camera or torch again, sir." else "Camera permission denied, sir."
@@ -331,7 +384,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             }
         }
         val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if(uri!=null && InteractionGuard.unlocked(this)) previewUri=uri
+            if(uri!=null && InteractionGuard.unlocked(this)) { imageLabels=""; imagePreview=null; previewUri=uri }
         }
         LaunchedEffect(previewUri) {
             val uri=previewUri ?: return@LaunchedEffect
@@ -381,7 +434,7 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         LaunchedEffect(reviewEpoch) {
             showPoses=false; pendingProposalApproval=null; editIndex=null; deleteIndex=null
             confirmClear=false;confirmDeleteModel=false;confirmRevokeFolder=false
-            imagePreview=null;previewUri=null
+            showImageCreator=false;showChatHistory=false
         }
         if(showPoses) {
             AlertDialog(onDismissRequest={showPoses=false},title={Text("Zira poses")},
@@ -431,11 +484,64 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 }){Text("Save")}},dismissButton={TextButton(onClick={pendingNote=null}){Text("Cancel")}})
         }
         imagePreview?.let { bitmap ->
-            AlertDialog(onDismissRequest={imagePreview=null;previewUri=null},title={Text("Local image preview")},
-                text={Column { Image(bitmap.asImageBitmap(),contentDescription="Selected image",modifier=Modifier.fillMaxWidth().heightIn(max=360.dp),contentScale=ContentScale.Fit)
-                    Text("Display only. No AI image analysis or upload.") }},
-                confirmButton={TextButton(onClick={imagePreview=null;previewUri=null}){Text("Close")}})
+            fun closePhoto() { imagePreview=null;previewUri=null;imageLabels="";analysingPhoto=false }
+            AlertDialog(onDismissRequest={closePhoto()},title={Text("Photo for Zira")},
+                text={Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState())) {
+                    Image(bitmap.asImageBitmap(),contentDescription="Selected image",modifier=Modifier.fillMaxWidth().heightIn(max=300.dp),contentScale=ContentScale.Fit)
+                    Text("Basic on-device image labels. The photo isn't sent to the AI cloud or saved.")
+                    if(analysingPhoto) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(imageLabels.isNotBlank()) Text(imageLabels,color=Blue)
+                }},
+                confirmButton={TextButton(enabled=!analysingPhoto,onClick={
+                    if(canInteract()) {
+                        analysingPhoto=true; imageLabels=""
+                        val epoch=generation
+                        val labeler=ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(.55f).build())
+                        labeler.process(InputImage.fromBitmap(bitmap,0))
+                            .addOnSuccessListener { labels ->
+                                if(generation==epoch && canInteract() && imagePreview===bitmap) {
+                                    val visible=labels.sortedByDescending { it.confidence }.take(5)
+                                        .filterNot { ZiraPolicy.privateContent(it.text) }
+                                    imageLabels=if(visible.isEmpty()) "I couldn't confidently identify anything, sir."
+                                        else "Possible contents (not a full visual description), sir:\n"+visible.joinToString("\n") { it.text+" — "+(it.confidence*100).toInt()+"%" }
+                                    analysingPhoto=false
+                                }
+                            }.addOnFailureListener {
+                                if(generation==epoch && canInteract() && imagePreview===bitmap) {
+                                    imageLabels="Image recognition failed, sir."; analysingPhoto=false
+                                }
+                            }.addOnCompleteListener { labeler.close() }
+                    }
+                }){Text("Analyse photo")}},
+                dismissButton={TextButton(onClick={closePhoto()}){Text("Close")}})
         }
+        if(showChatHistory) AlertDialog(onDismissRequest={showChatHistory=false},title={Text("Conversation history")},
+            text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(turns.isEmpty()) Text("No completed conversations yet, sir.")
+                turns.forEach { turn ->
+                    Text("You: "+turn.user,color=Blue)
+                    Text("Zira: "+turn.zira)
+                    HorizontalDivider()
+                }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Switch(checked=persistChat,onCheckedChange={
+                        if(canInteract()){persistChat=it;prefs.edit().putBoolean("persist_chat",it).apply();saveConversation()}
+                    })
+                    Spacer(Modifier.width(8.dp));Text("Keep chat history on this phone")
+                }
+                Text("Only saved when you enable this. Clear it at any time.",fontSize=12.sp)
+            }},confirmButton={TextButton(onClick={showChatHistory=false}){Text("Done")}},
+            dismissButton={TextButton(enabled=!busy,onClick={if(canInteract())clearConversation()}){Text("Clear chat")}})
+        if(showImageCreator) AlertDialog(onDismissRequest={showImageCreator=false},title={Text("Create an image")},
+            text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())) {
+                Text("Describe a picture or an invention. You can review the prompt before opening a separate online generator.")
+                OutlinedTextField(customImagePrompt,{customImagePrompt=it.take(900)},label={Text("Describe the image")},modifier=Modifier.fillMaxWidth())
+            }},confirmButton={TextButton(enabled=customImagePrompt.isNotBlank(),onClick={
+                if(canInteract()) {
+                    if(ZiraPolicy.privateContent(customImagePrompt)) response="That is outside my permitted scope, sir."
+                    else {prompt=customImagePrompt.trim();showImageCreator=false;showPrompt=true}
+                }
+            }){Text("Review prompt")}},dismissButton={TextButton(onClick={showImageCreator=false}){Text("Cancel")}})
         editIndex?.let { index ->
             AlertDialog(onDismissRequest={editIndex=null},title={Text("Edit memory")},
                 text={OutlinedTextField(editValue,{editValue=it.take(500)},label={Text("Approved note")})},
@@ -484,11 +590,11 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
             }){Text("Disconnect")}},dismissButton={TextButton(onClick={confirmRevokeFolder=false}){Text("Cancel")}})
 
         val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null && InteractionGuard.unlocked(this) && !busy) {
-                busy = true
+            if (uri != null && InteractionGuard.unlocked(this) && !busy && !modelTransfer) {
+                modelTransfer = true
                 brainNotice = "Verifying and installing model…"
                 brain.importModel(uri, progress = { brainNotice = "Installing local model: $it%" }) { result ->
-                    busy = false
+                    modelTransfer = false
                     modelInstalled = brain.modelInstalled
                     brainNotice = result.fold({ "Local model installed. Select Local to chat privately." }, { it.message ?: "Install failed." })
                 }
@@ -502,14 +608,30 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 text = {
                     Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Local AI uses no API credits. Hybrid may send your current message to your configured server. Local notes and recent transcript stay on this device. No cloud traffic unless you select a cloud-enabled mode.")
-                        Text(if (modelInstalled) "Offline model installed" else "Offline model: not installed (555 MB)", color = Blue)
+                        Text("Local AI uses no API credits. Cloud is optional and sends messages only in a cloud-enabled mode. Your saved notes remain on this phone.")
+                        Text("Offline AI: "+brain.modelName, color = Blue)
+                        if(!modelInstalled && !modelTransfer) Button(onClick={
+                            if(canInteract()) {
+                                modelTransfer=true
+                                brainNotice="Downloading free Qwen model (547 MB)…"
+                                brain.downloadModel(progress={brainNotice="Installing free AI: $it%"}) { result ->
+                                    modelTransfer=false;modelInstalled=brain.modelInstalled
+                                    brainNotice=result.fold({"Free offline AI installed, sir. Try a message."},{it.message ?: "Download failed."})
+                                    if(modelInstalled) { mode=BrainMode.LOCAL;status="READY • LOCAL";response="My offline AI is installed, sir. Send me a message.";prefs.edit().putString("brain_mode",mode.name).apply() }
+                                }
+                            }
+                        },enabled=!busy){Text("Download & install free AI • 547 MB")}
+                        if(modelTransfer) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            TextButton(onClick={brain.cancelModelDownload()}){Text("Cancel download")}
+                        }
+                        Text("Downloads the public LiteRT Qwen model over HTTPS. Wi-Fi recommended; no account or API fee. It is a small model, not equivalent to ChatGPT.",fontSize=12.sp)
                         OutlinedButton(onClick = {
                             try { if(canInteract()) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ZiraBrain.MODEL_PAGE))) }
                             catch (_: Exception) { brainNotice = "Open the official Gemma model page in a browser." }
-                        }, enabled = !busy) { Text("Get free Gemma model") }
-                        Button(onClick = { if(canInteract()) modelPicker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Install downloaded .task") }
-                        if (modelInstalled) TextButton(onClick = { if(canInteract()) confirmDeleteModel = true }, enabled = !busy) { Text("Remove local model") }
+                        }, enabled = !busy && !modelTransfer) { Text("Alternative: official Gemma model") }
+                        Button(onClick = { if(canInteract()) modelPicker.launch(arrayOf("*/*")) }, enabled = !busy && !modelTransfer) { Text("Install downloaded .task") }
+                        if (modelInstalled) TextButton(onClick = { if(canInteract()) confirmDeleteModel = true }, enabled = !busy && !modelTransfer) { Text("Remove local model") }
                         HorizontalDivider()
                         Text("Cloud connection (optional)", fontWeight = FontWeight.Medium)
                         Text("Use your own HTTPS Zira server and its private server token, never an OpenAI API key here.", fontSize = 12.sp)
@@ -525,16 +647,29 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                                 cloudSettings = cloudStore.load()
                                 brainNotice = if (cloudSettings != null) "Cloud settings saved (connection not tested)." else "Could not read saved credentials."
                             }.onFailure { brainNotice = it.message ?: "Unable to save cloud settings." }
-                        }, enabled = !busy && cloudUrl.isNotBlank() && cloudToken.isNotBlank()) { Text("Save cloud settings") }
+                        }, enabled = !busy && !modelTransfer && cloudUrl.isNotBlank() && cloudToken.isNotBlank()) { Text("Save cloud settings") }
                         if (cloudSettings != null) TextButton(onClick = {
-                            cloudStore.clear(); cloudSettings = null; cloudUrl = ""; cloudToken = ""
+                            cloudStore.clear(); cloudSettings = null; cloudUrl = ""; cloudToken = ""; shareCloudHistory=false; prefs.edit().putBoolean("share_cloud_history",false).apply()
                             mode = BrainMode.LOCAL; prefs.edit().putString("brain_mode", mode.name).apply()
                             brainNotice = "Cloud disconnected."
                         }, enabled = !busy) { Text("Disconnect cloud") }
-                        TextButton(onClick = { transcript = ""; currentUser = ""; response = "New conversation started."; lastSource = "DEVICE" }, enabled = !busy) { Text("Clear recent chat context") }
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Switch(checked=shareCloudHistory,onCheckedChange={v->
+                                if(canInteract()) { shareCloudHistory=v;prefs.edit().putBoolean("share_cloud_history",v).apply() }
+                            },enabled=!busy && cloudSettings!=null)
+                            Spacer(Modifier.width(8.dp));Text("Share recent chat context with your configured cloud")
+                        }
+                        Text("Off by default. User-approved notes and photos are not shared.",fontSize=12.sp)
+                        TextButton(onClick = { if(canInteract())clearConversation() }, enabled = !busy) { Text("Clear recent chat context") }
+                        Text("Voice: "+(if(voice.isReady) "Offline TTS ready" else "Offline TTS not ready"),color=Blue)
+                        if(voiceNotice.isNotBlank()) Text(voiceNotice,fontSize=12.sp,color=Blue)
+                        OutlinedButton(onClick={
+                            if(canInteract()) runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+                                .onFailure { brainNotice="Open Android settings and search for text-to-speech, sir." }
+                        }) { Text("Android voice settings") }
                         Text("Mode", fontWeight = FontWeight.Medium)
                         BrainMode.entries.forEach { choice ->
-                            val available = choice == BrainMode.LOCAL || cloudSettings != null
+                            val available = !modelTransfer && (choice == BrainMode.LOCAL || cloudSettings != null)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = mode == choice, enabled = available && !busy, onClick = {
                                     mode = choice
@@ -738,9 +873,10 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 Text("ZIRA", color = Blue, fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 6.sp)
                 Text(status, color = Color(0xFFB9E9FF), fontSize = 11.sp)
                 Text(WakeSession.status,color=Blue,fontSize=11.sp)
-                if(voiceNotice.isNotBlank() && WakeSession.active) Text(voiceNotice,fontSize=10.sp,color=Blue)
+                if(voiceNotice.isNotBlank()) Text(voiceNotice,fontSize=10.sp,color=Blue,maxLines=2)
+                if(modelTransfer) Text(brainNotice,color=Blue,fontSize=11.sp,maxLines=1)
                 TextButton(onClick = { showBrain = true }) {
-                    Text("AI: ${mode.label} • Settings", color = Blue, fontSize = 11.sp)
+                    Text(if(!modelInstalled && mode==BrainMode.LOCAL) "Install free AI • Settings" else "AI: ${mode.label} • Settings", color = Blue, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -765,21 +901,28 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },
                     label = { Text("Talk to Zira") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction=ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend={ if(input.isNotBlank() && !busy && !modelTransfer){handleCommand(input);input=""} }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { handleCommand(input); input = "" }, enabled = input.isNotBlank() && !busy,
+                    Button(onClick = { handleCommand(input); input = "" }, enabled = input.isNotBlank() && !busy && !modelTransfer,
                         modifier = Modifier.weight(1f)) { Text("Send") }
                     OutlinedButton(onClick = {
                         if(WakeSession.armed) disableWake()
                         else if(canInteract()) {
                             val permissions=mutableListOf(Manifest.permission.RECORD_AUDIO)
                             if(Build.VERSION.SDK_INT>=33)permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-                            if(permissions.any{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED})
+                            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                                 wakePermissions.launch(permissions.toTypedArray())
                             else enableWake()
                         }
                     }, modifier = Modifier.weight(1f)) { Text(if(WakeSession.armed) "Mic off" else "Enable wake") }
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    TextButton(onClick={if(canInteract()&&!busy)imagePicker.launch(arrayOf("image/*"))}) { Text("Photo") }
+                    TextButton(onClick={if(canInteract())showImageCreator=true}) { Text("Create image") }
+                    TextButton(onClick={showChatHistory=true}) { Text("Chat history") }
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     TextButton(onClick={openPage="wardrobe"}){Text("Wardrobe")}
@@ -802,7 +945,9 @@ class MainActivity : ComponentActivity(), WakeSession.Listener {
         WakeSession.listener=this
         guardHandler.removeCallbacks(guardCheck)
         guardHandler.post(guardCheck)
+        guardHandler.post { enableWakeAfterPermission() }
     }
+
     override fun onPause() {
         resumed=false
         guardHandler.removeCallbacks(guardCheck)

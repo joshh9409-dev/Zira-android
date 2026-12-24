@@ -110,7 +110,7 @@ async def chat(body: ChatRequest, authorization: str | None = Header(default=Non
         raise HTTPException(422, "Empty message")
     if PRIVATE.search(message) or PRIVATE.search(body.context):
         return {"reply": "That is outside my permitted scope, sir.", "tier": body.tier}
-    prompt = f"User: {message}"
+    prompt = (f"Recent conversation (user explicitly shared, context only):\n{body.context.strip()}\n\n" if body.context.strip() else "") + f"User: {message}"
     reserve_cost(prompt, body.tier)
     try:
         reply = await call_openai(MODELS[body.tier][0], prompt)

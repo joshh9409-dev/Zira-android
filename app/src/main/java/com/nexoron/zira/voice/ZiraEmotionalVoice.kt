@@ -37,6 +37,7 @@ class ZiraEmotionalVoice(
     private val app = context.applicationContext
     private val tts = TextToSpeech(app, this)
     @Volatile private var ready = false
+    val isReady: Boolean get() = ready
     private var currentEmotion = Emotion.NEUTRAL
     private var intensity = 0.65f
 
@@ -45,12 +46,9 @@ class ZiraEmotionalVoice(
             onError("Android text-to-speech initialisation failed")
             return
         }
-        val result = tts.setLanguage(Locale.UK)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            onError("UK English voice unavailable. Install or select a supported Android TTS voice.")
-            return
-        }
-        val localVoice = tts.voices?.filter { !it.isNetworkConnectionRequired && it.locale.language == "en" }
+        // Prefer installed British offline voices, then other offline English voices.
+        val localVoice = tts.voices?.filter { !it.isNetworkConnectionRequired && it.locale.language == "en" &&
+            !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
             ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "GB" }.thenByDescending { it.quality })
             ?.firstOrNull()
         if (localVoice == null || tts.setVoice(localVoice) != TextToSpeech.SUCCESS) {
@@ -68,6 +66,7 @@ class ZiraEmotionalVoice(
             override fun onError(utteranceId: String?, errorCode: Int) { onState("idle"); onError("Speech playback failed: $errorCode") }
         })
         ready = true
+        onState("ready")
     }
 
     /** Set expression before speaking. Intensity is clamped to 0..1. */
